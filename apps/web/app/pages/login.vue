@@ -8,6 +8,9 @@ const email = ref('')
 const password = ref('')
 const busy = ref(false)
 const errorText = ref('')
+// 开启两步验证的账号：浏览器只拿到一次性挑战，输入动态码 / 恢复码后才发会话。
+const totpChallenge = ref('')
+const totpCode = ref('')
 const route = useRoute()
 
 // 登录只认「邮箱 + 密码」；夜街号（= 用户 ID）与默认昵称由服务端生成。
@@ -22,6 +25,31 @@ function redirectTarget(): string {
   const path = raw.trim()
   if (!path.startsWith('/') || path.startsWith('//') || path.startsWith('/\\')) return '/publish'
   return path
+}
+
+async function verifyTOTP() {
+  errorText.value = ''
+  if (!totpCode.value.trim()) {
+    errorText.value = '请输入动态码或恢复码'
+    return
+  }
+  busy.value = true
+  try {
+    await api('/api/v1/auth/totp/verify', {
+      method: 'POST',
+      body: {
+        challenge: totpChallenge.value, code: totpCode.value.trim(), device_id: 'web-publish',
+      },
+    })
+    totpChallenge.value = ''
+    totpCode.value = ''
+    await navigateTo(redirectTarget())
+  } catch (error) {
+    errorText.value = errorMessage(error)
+    if (/过期|重新登录/.test(errorText.value)) totpChallenge.value = ''
+  } finally {
+    busy.value = false
+  }
 }
 
 async function submit() {
@@ -44,10 +72,16 @@ async function submit() {
       })
     }
     clearCsrf()
-    await api('/api/v1/auth/login', {
-      method: 'POST',
-      body: { email: account, password: password.value, device_id: 'web-publish' },
-    })
+    const loginResult = await api<{ totp_required?: boolean; challenge?: string }>(
+      '/api/v1/auth/login', {
+        method: 'POST',
+        body: { email: account, password: password.value, device_id: 'web-publish' },
+      })
+    if (loginResult?.totp_required && loginResult.challenge) {
+      totpChallenge.value = loginResult.challenge
+      totpCode.value = ''
+      return
+    }
     await navigateTo(redirectTarget())
   } catch (error) {
     errorText.value = errorMessage(error)
@@ -65,15 +99,32 @@ async function submit() {
         <span class="sub">创作者工作台</span>
       </header>
 
-      <h1>{{ mode === 'login' ? '登录' : '创建账号' }}</h1>
-      <p class="hint">登录后即可上传、转码并发布作品。</p>
+      <h1>{{ totpChallenge ? '两步验证' : mode === 'login' ? '登录' : '创建账号' }}</h1>
+      <p class="hint">
+        {{ totpChallenge ? '输入验证器 App 的 6 位动态码；没有设备时可输入一次恢复码。' : '登录后即可上传、转码并发布作品。' }}
+      </p>
 
-      <div class="tabs" role="tablist">
+      <div v-if="!totpChallenge" class="tabs" role="tablist">
         <button type="button" :class="{ active: mode === 'login' }" @click="mode = 'login'">登录</button>
         <button type="button" :class="{ active: mode === 'register' }" @click="mode = 'register'">注册</button>
       </div>
 
-      <form @submit.prevent="submit">
+      <form v-if="totpChallenge" @submit.prevent="verifyTOTP">
+        <label>
+          <span>动态码 / 恢复码</span>
+          <input
+            v-model="totpCode" inputmode="numeric" autocomplete="one-time-code"
+            class="totp-input" placeholder="6 位动态码或一次恢复码"
+          />
+        </label>
+        <p v-if="errorText" class="error" role="alert">{{ errorText }}</p>
+        <button class="primary" type="submit" :disabled="busy">
+          {{ busy ? '验证中…' : '验证并登录' }}
+        </button>
+        <button type="button" class="back-link" @click="totpChallenge = ''; errorText = ''">返回登录</button>
+      </form>
+
+      <form v-else @submit.prevent="submit">
         <label>
           <span>邮箱</span>
           <input v-model="email" type="email" inputmode="email" autocomplete="username" placeholder="you@example.com" />
@@ -93,7 +144,7 @@ async function submit() {
         </button>
       </form>
 
-      <p v-if="mode === 'login'" class="reset-link">
+      <p v-if="mode === 'login' && !totpChallenge" class="reset-link">
         <NuxtLink to="/reset-password">忘记密码？</NuxtLink>
       </p>
 
@@ -145,5 +196,11 @@ input:focus { border-color: var(--vp-color-brand); }
 }
 .primary:disabled { opacity: 0.6; cursor: not-allowed; }
 .error { margin: 0; padding: 9px 11px; border-radius: 8px; background: rgba(255, 70, 70, 0.14); color: #ffb4b4; font-size: 12px; }
+.totp-input { letter-spacing: 4px; text-align: center; }
+.back-link {
+  display: block; margin: 12px auto 0; padding: 0;
+  border: 0; background: none; color: var(--vp-im-text-secondary);
+  font-size: 12px; cursor: pointer;
+}
 footer { margin-top: 22px; font-size: 11px; color: rgba(255, 255, 255, 0.42); text-align: center; }
 </style>

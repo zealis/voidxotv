@@ -342,19 +342,21 @@ function formatBytes(value: number): string {
           </ElButton>
         </div>
         <div v-if="totpDraft" class="totp-setup">
-          <p class="sub">
-            密钥：<code>{{ totpDraft.secret }}</code>
-            （ otpauth 链接：
-            <code style="word-break: break-all">{{ totpDraft.otpauth_url }}</code> ）
-          </p>
-          <div class="totp-confirm">
-            <ElInput
-              v-model="totpCode" inputmode="numeric" maxlength="6"
-              placeholder="输入 App 显示的 6 位动态码" style="max-width: 240px"
-            />
-            <ElButton size="small" type="primary" :loading="totpBusy" @click="totpConfirm">
-              验证并生效
-            </ElButton>
+          <div class="totp-scan">
+            <QrCode :value="totpDraft.otpauth_url" :size="168" />
+            <span class="sub">用验证器 App 扫码，或手动录入下方密钥</span>
+          </div>
+          <div class="totp-enter">
+            <p class="sub">密钥（只显示这一次）：<code>{{ totpDraft.secret }}</code></p>
+            <div class="totp-confirm">
+              <ElInput
+                v-model="totpCode" inputmode="numeric" maxlength="6"
+                placeholder="输入 6 位动态码" style="max-width: 200px"
+              />
+              <ElButton size="small" type="primary" :loading="totpBusy" @click="totpConfirm">
+                验证并生效
+              </ElButton>
+            </div>
           </div>
         </div>
         <div class="hot-weights">
@@ -655,8 +657,16 @@ dd { margin: 0; font-size: 12px; color: #e4e4e7; word-break: break-all; }
 }
 .totp > div { min-width: 0; }
 .totp .sub { margin: 5px 0 0; }
-.totp-setup { margin-top: 12px; display: grid; gap: 10px; }
+.totp-setup {
+  margin-top: 12px; padding: 14px;
+  display: flex; align-items: flex-start; gap: 20px; flex-wrap: wrap;
+  border-radius: 12px; background: rgba(255, 255, 255, 0.04);
+}
+.totp-scan { display: grid; justify-items: center; gap: 8px; }
+.totp-scan .sub { margin: 0; }
+.totp-enter { display: grid; gap: 14px; align-content: start; min-width: 240px; }
 .totp-setup .sub { margin: 0; }
+.totp-enter code { color: #a7f3d0; word-break: break-all; }
 .totp-confirm { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .hot-weights {
   margin-top: 16px; padding-top: 14px;

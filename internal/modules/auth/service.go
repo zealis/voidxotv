@@ -88,30 +88,59 @@ type LoginInput struct {
 	UserAgent string
 }
 
-func (s *Service) Login(ctx context.Context, input LoginInput) (string, User, error) {
+// LoginResult 分两种：普通账号直接拿到 Token；开启两步验证的账号先拿 Challenge，
+// 用动态码 / 恢复码换 CompleteTOTPLogin 之后才签发会话。
+type LoginResult struct {
+	Token     string
+	Challenge string
+	User      User
+}
+
+func (s *Service) Login(ctx context.Context, input LoginInput) (LoginResult, error) {
 	account := NormalizeEmail(input.Account)
 	allowed, err := s.limiter.Allow(ctx, account+"|"+input.IPAddress)
 	if err != nil {
-		return "", User{}, ErrUnauthorized // Redis failure is fail-closed
+		return LoginResult{}, ErrUnauthorized // Redis failure is fail-closed
 	}
 	if !allowed {
-		return "", User{}, ErrRateLimited
+		return LoginResult{}, ErrRateLimited
 	}
 	user, err := s.repo.FindByAccount(ctx, account)
 	if errors.Is(err, ErrUserNotFound) {
 		_, _ = VerifyPassword(s.dummyHash, input.Password)
-		return "", User{}, ErrInvalidCredentials
+		return LoginResult{}, ErrInvalidCredentials
 	}
 	if err != nil {
-		return "", User{}, err
+		return LoginResult{}, err
 	}
 	matched, verifyErr := VerifyPassword(user.PasswordHash, input.Password)
 	if verifyErr != nil || !matched {
-		return "", User{}, ErrInvalidCredentials
+		return LoginResult{}, ErrInvalidCredentials
 	}
 	if user.Status != "active" {
-		return "", User{}, ErrAccountDisabled
+		return LoginResult{}, ErrAccountDisabled
 	}
+	// 密码正确后再查两步验证状态：没开启的账号不受影响，开启的账号不发会话。
+	_, secret, err := s.repo.TOTPByAccount(ctx, account)
+	if err != nil {
+		return LoginResult{}, err
+	}
+	if secret != "" {
+		challenge, err := s.sessions.IssueTOTPChallenge(ctx, user.ID)
+		if err != nil {
+			return LoginResult{}, err
+		}
+		return LoginResult{Challenge: challenge, User: user}, nil
+	}
+	token, err := s.issueSession(ctx, user, input)
+	if err != nil {
+		return LoginResult{}, err
+	}
+	return LoginResult{Token: token, User: user}, nil
+}
+
+// issueSession 是登录与两步验证完成后共用的会话签发路径。
+func (s *Service) issueSession(ctx context.Context, user User, input LoginInput) (string, error) {
 	if input.DeviceID == "" {
 		input.DeviceID = "web"
 	}
@@ -122,14 +151,14 @@ func (s *Service) Login(ctx context.Context, input LoginInput) (string, User, er
 		DeviceID: input.DeviceID,
 	})
 	if err != nil {
-		return "", User{}, fmt.Errorf("create session: %w", err)
+		return "", fmt.Errorf("create session: %w", err)
 	}
 	// Long-term session record is audit-only; a DB hiccup must not break an active session.
 	if err := s.repo.RecordSession(ctx, user.ID, TokenHash(token), input.DeviceID,
 		input.IPAddress, input.UserAgent, time.Now().UTC().Add(s.cfg.SessionAbsoluteTTL)); err != nil {
 		s.log.Warn("long-term session record failed", "error", err, "user_id", user.ID)
 	}
-	return token, user, nil
+	return token, nil
 }
 
 // Authenticate is fail-closed: any Redis or validation problem becomes unauthorized.

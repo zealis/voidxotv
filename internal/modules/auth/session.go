@@ -24,6 +24,10 @@ var (
 const (
 	sessionKeyPrefix   = "yejie:session:"
 	userSessionsPrefix = "yejie:user-sessions:"
+	totpLoginPrefix    = "yejie:totp:login:"
+	totpSetupPrefix    = "yejie:totp:setup:"
+	// 登录挑战 / 待启用密钥都是短命的一次性值，不能当会话用。
+	totpChallengeTTL = 5 * time.Minute
 )
 
 // TokenHash stores only a hash; the raw token lives in the cookie alone (开发技术规范 §11.4).
@@ -138,4 +142,62 @@ func (s *SessionStore) Get(ctx context.Context, token string) (SessionRecord, Pr
 
 func (s *SessionStore) Delete(ctx context.Context, token string) error {
 	return s.client.Del(ctx, sessionKey(token)).Err()
+}
+
+// IssueTOTPChallenge 密码校验通过后、二次验证码未通过前的一次性挑战令牌。
+// 只存 userID，不放权限信息；TTL 到或被消费即失效，不能拿来访问接口。
+func (s *SessionStore) IssueTOTPChallenge(ctx context.Context, userID int64) (string, error) {
+	token, err := newToken(24)
+	if err != nil {
+		return "", err
+	}
+	if err := s.client.Set(ctx, totpLoginPrefix+token, userID, totpChallengeTTL).Err(); err != nil {
+		return "", fmt.Errorf("totp challenge: %w", err)
+	}
+	return token, nil
+}
+
+// ConsumeTOTPChallenge 原子取出并删除挑战（GETDEL），防止同一挑战被并发重放两次。
+func (s *SessionStore) ConsumeTOTPChallenge(ctx context.Context, token string) (int64, error) {
+	if token == "" {
+		return 0, goredis.Nil
+	}
+	return s.client.GetDel(ctx, totpLoginPrefix+token).Int64()
+}
+
+// SaveTOTPSetup 暂存「待启用」密钥：只有验证过一次动态码才落库。
+func (s *SessionStore) SaveTOTPSetup(ctx context.Context, userID int64, secret string) error {
+	return s.client.Set(ctx, fmt.Sprintf("%s%d", totpSetupPrefix, userID), secret, totpChallengeTTL).Err()
+}
+
+// TakeTOTPSetup 取出并删除待启用密钥，成功一次后不能再复用。
+func (s *SessionStore) TakeTOTPSetup(ctx context.Context, userID int64) (string, error) {
+	secret, err := s.client.GetDel(ctx, fmt.Sprintf("%s%d", totpSetupPrefix, userID)).Result()
+	if errors.Is(err, goredis.Nil) {
+		return "", nil
+	}
+	return secret, err
+}
+
+// GetTOTPSetup 只读待启用密钥：输错一次验证码不应把密钥烧掉，用户还能重试。
+func (s *SessionStore) GetTOTPSetup(ctx context.Context, userID int64) (string, error) {
+	secret, err := s.client.Get(ctx, fmt.Sprintf("%s%d", totpSetupPrefix, userID)).Result()
+	if errors.Is(err, goredis.Nil) {
+		return "", nil
+	}
+	return secret, err
+}
+
+// ClearTOTPSetup 只在启用成功后调用，待启用密钥不能留在 Redis 里复用。
+func (s *SessionStore) ClearTOTPSetup(ctx context.Context, userID int64) error {
+	return s.client.Del(ctx, fmt.Sprintf("%s%d", totpSetupPrefix, userID)).Err()
+}
+
+// GetTOTPChallenge 只读挑战：验证码输错时不消费，用户可以在同一步重试；
+// 防暴力破解交给登录频控，且成功时才原子删除挑战。
+func (s *SessionStore) GetTOTPChallenge(ctx context.Context, token string) (int64, error) {
+	if token == "" {
+		return 0, goredis.Nil
+	}
+	return s.client.Get(ctx, totpLoginPrefix+token).Int64()
 }

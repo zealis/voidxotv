@@ -31,6 +31,11 @@ interface Profile {
   avatar_url?: string
 }
 
+interface TOTPState {
+  enabled: boolean
+  recovery_remaining: number
+}
+
 const { api, upload, getMe } = useApi()
 
 const { open: openAuthDialog } = useAuthDialog()
@@ -57,6 +62,17 @@ const quietEnd = ref(480)
 const randomAvatarOpen = ref(false)
 const pickedSeed = ref('')
 const randomAvatarBusy = ref(false)
+
+// 两步验证：密钥只在启用对话框里出现一次；恢复码明文同样只显示一次。
+const totpState = ref<TOTPState>({ enabled: false, recovery_remaining: 0 })
+const totpSetupOpen = ref(false)
+const totpDraft = ref<{ secret: string; otpauth_url: string } | null>(null)
+const totpCode = ref('')
+const totpBusy = ref(false)
+const totpError = ref('')
+const totpCodesOpen = ref(false)
+const totpCodes = ref<string[]>([])
+const totpDisabling = ref(false)
 
 function openRandomAvatar() {
   pickedSeed.value = ''
@@ -145,6 +161,7 @@ async function load() {
     displayName.value = owner.display_name
     bio.value = owner.bio
     avatarUrl.value = owner.avatar_url || ''
+    await loadTOTPState()
     asyncState.succeed()
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) {
@@ -329,6 +346,84 @@ async function changePassword() {
   }
 }
 
+async function loadTOTPState() {
+  try {
+    totpState.value = await api<TOTPState>('/api/v1/me/totp')
+  } catch { /* 状态读不到时按未启用呈现，写操作仍会由服务端校验 */ }
+}
+
+async function openTOTPSetup() {
+  totpError.value = ''
+  totpCode.value = ''
+  totpBusy.value = true
+  try {
+    totpDraft.value = await api<{ secret: string; otpauth_url: string }>(
+      '/api/v1/me/totp/setup', { method: 'POST' })
+    totpSetupOpen.value = true
+  } catch (error) {
+    message.value = errorMessage(error)
+  } finally {
+    totpBusy.value = false
+  }
+}
+
+async function enableTOTP() {
+  if (!totpDraft.value) return
+  totpError.value = ''
+  totpBusy.value = true
+  try {
+    const result = await api<{ recovery_codes: string[] }>('/api/v1/me/totp/enable', {
+      method: 'POST', body: { code: totpCode.value.trim() },
+    })
+    totpSetupOpen.value = false
+    totpDraft.value = null
+    totpCode.value = ''
+    totpCodes.value = result.recovery_codes || []
+    totpCodesOpen.value = true
+    await loadTOTPState()
+  } catch (error) {
+    totpError.value = errorMessage(error)
+  } finally {
+    totpBusy.value = false
+  }
+}
+
+async function resetRecoveryCodes() {
+  totpBusy.value = true
+  try {
+    const result = await api<{ recovery_codes: string[] }>('/api/v1/me/totp/recovery', {
+      method: 'POST',
+    })
+    totpCodes.value = result.recovery_codes || []
+    totpCodesOpen.value = true
+    await loadTOTPState()
+  } catch (error) {
+    message.value = errorMessage(error)
+  } finally {
+    totpBusy.value = false
+  }
+}
+
+async function disableTOTP() {
+  totpDisabling.value = true
+  try {
+    await api('/api/v1/me/totp/disable', { method: 'POST' })
+    totpState.value = { enabled: false, recovery_remaining: 0 }
+    flashSaved('两步验证已关闭')
+  } catch (error) {
+    message.value = errorMessage(error)
+  } finally {
+    totpDisabling.value = false
+  }
+}
+
+async function copyRecoveryCodes() {
+  try {
+    await navigator.clipboard.writeText(totpCodes.value.join('\n'))
+    flashSaved('恢复码已复制')
+  } catch { message.value = '复制失败，请手动选中保存' }
+}
+
 onMounted(async () => {
   const me = await getMe()
   checking.value = false
@@ -430,6 +525,19 @@ onBeforeUnmount(() => {
           </div>
           <div class="control">
             <button type="button" class="btn" @click="openPassword">修改密码</button>
+          </div>
+        </div>
+        <div class="row">
+          <div class="label">
+            <strong>两步验证</strong>
+            <small>{{ totpState.enabled ? `已启用 · 剩余 ${totpState.recovery_remaining} 个恢复码` : '登录时额外输入验证器动态码' }}</small>
+          </div>
+          <div class="control totp-controls">
+            <template v-if="totpState.enabled">
+              <button type="button" class="btn" :disabled="totpBusy" @click="resetRecoveryCodes">重置恢复码</button>
+              <button type="button" class="btn" @click="totpDisabling = true">关闭</button>
+            </template>
+            <button v-else type="button" class="btn" :disabled="totpBusy" @click="openTOTPSetup">开启</button>
           </div>
         </div>
         <div class="foot">
@@ -622,6 +730,46 @@ onBeforeUnmount(() => {
         </div>
     </VpDialog>
 
+    <VpDialog :open="totpSetupOpen" title="开启两步验证" :busy="totpBusy" @close="totpSetupOpen = false">
+      <p class="totp-hint">打开验证器 App 扫描二维码，或手动录入密钥，再输入 6 位动态码完成开启。</p>
+      <div v-if="totpDraft" class="totp-setup">
+        <QrCode :value="totpDraft.otpauth_url" :size="168" />
+        <div class="totp-enter">
+          <div class="totp-secret">{{ totpDraft.secret }}</div>
+          <label class="field">
+            <span>动态码</span>
+            <input v-model="totpCode" inputmode="numeric" maxlength="6" class="text code-input" placeholder="6 位数字" />
+          </label>
+          <p v-if="totpError" class="err" role="alert">{{ totpError }}</p>
+        </div>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn" @click="totpSetupOpen = false">取消</button>
+        <button type="button" class="btn primary" :disabled="totpBusy || totpCode.trim().length !== 6" @click="enableTOTP">
+          {{ totpBusy ? '验证中…' : '确认开启' }}
+        </button>
+      </div>
+    </VpDialog>
+
+    <VpDialog :open="totpCodesOpen" title="保存恢复码" @close="totpCodesOpen = false">
+      <p class="totp-hint">每个恢复码只能用一次，丢失后无法找回。请立即复制并保存在安全的地方。</p>
+      <div class="recovery-list">
+        <code v-for="code in totpCodes" :key="code">{{ code }}</code>
+      </div>
+      <div class="dialog-actions">
+        <button type="button" class="btn" @click="totpCodesOpen = false">我已保存</button>
+        <button type="button" class="btn primary" @click="copyRecoveryCodes">复制全部</button>
+      </div>
+    </VpDialog>
+
+    <VpConfirmDialog
+      :open="totpDisabling" title="关闭两步验证" :busy="totpDisabling"
+      confirm-text="关闭" busy-text="关闭中…"
+      @close="totpDisabling = false" @confirm="disableTOTP"
+    >
+      关闭后登录只需密码。执行前会要求重新输入登录密码确认。
+    </VpConfirmDialog>
+
     <VpConfirmDialog
       :open="avatarConfirming" title="移除头像" :busy="avatarBusy"
       confirm-text="移除" busy-text="移除中…"
@@ -760,6 +908,27 @@ input.text { width: 200px; }
 .field .text { width: 100%; box-sizing: border-box; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 14px; }
 .err { margin: 4px 0 0; font-size: 12px; color: var(--vp-tool-danger-ink); }
+
+.totp-controls { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.totp-hint { margin: 0 0 12px; font-size: 12px; color: var(--vp-tool-text-2); line-height: 1.6; }
+.totp-setup { display: flex; align-items: flex-start; gap: 18px; flex-wrap: wrap; }
+.totp-enter { flex: 1 1 200px; display: grid; gap: 10px; }
+.totp-secret {
+  padding: 10px 12px; border-radius: 10px;
+  background: var(--vp-tool-surface-2);
+  font-family: ui-monospace, monospace; font-size: 13px; letter-spacing: 1px;
+  word-break: break-all; user-select: all;
+}
+.code-input { letter-spacing: 6px; text-align: center; }
+.recovery-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.recovery-list code {
+  padding: 8px 10px; border-radius: 8px; text-align: center;
+  background: var(--vp-tool-surface-2); font-size: 12px; user-select: all;
+}
+@media (max-width: 560px) {
+  .recovery-list { grid-template-columns: 1fr; }
+  .totp-setup { gap: 12px; }
+}
 
 @media (max-width: 560px) {
   .row { flex-wrap: wrap; }

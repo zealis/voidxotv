@@ -52,6 +52,17 @@ func (h *Handler) cookieName() string {
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/auth/register", h.register)
 	mux.HandleFunc("POST /api/v1/auth/login", h.login)
+	// 两步验证：密码正确先拿一次性挑战，动态码 / 恢复码通过后才发会话 Cookie。
+	mux.HandleFunc("POST /api/v1/auth/totp/verify", h.verifyTOTPLogin)
+	mux.Handle("GET /api/v1/me/totp", h.RequireAuth(http.HandlerFunc(h.totpState)))
+	mux.Handle("POST /api/v1/me/totp/setup",
+		h.RequireAuth(h.RequireCSRF(http.HandlerFunc(h.totpSetup))))
+	mux.Handle("POST /api/v1/me/totp/enable",
+		h.RequireAuth(h.RequireCSRF(http.HandlerFunc(h.totpEnable))))
+	mux.Handle("POST /api/v1/me/totp/disable",
+		h.RequireAuth(h.RequireCSRF(http.HandlerFunc(h.totpDisable))))
+	mux.Handle("POST /api/v1/me/totp/recovery",
+		h.RequireAuth(h.RequireCSRF(http.HandlerFunc(h.totpRecovery))))
 	mux.Handle("POST /api/v1/auth/logout", h.RequireAuth(h.RequireCSRF(http.HandlerFunc(h.logout))))
 	mux.Handle("GET /api/v1/auth/me", h.RequireAuth(http.HandlerFunc(h.me)))
 	mux.Handle("GET /api/v1/auth/csrf", h.RequireAuth(http.HandlerFunc(h.csrf)))
@@ -139,7 +150,7 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 	if account == "" {
 		account = request.Handle
 	}
-	token, user, err := h.svc.Login(r.Context(), LoginInput{
+	result, err := h.svc.Login(r.Context(), LoginInput{
 		Account:   account,
 		Password:  request.Password,
 		DeviceID:  request.DeviceID,
@@ -150,6 +161,22 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, err)
 		return
 	}
+	// 已开启两步验证：密码正确也只发一次性挑战，不发会话 Cookie。
+	if result.Challenge != "" {
+		httpserver.JSON(w, http.StatusOK, map[string]any{
+			"totp_required": true, "challenge": result.Challenge,
+		})
+		return
+	}
+	user := result.User
+	setSessionCookie(w, h, result.Token)
+	httpserver.JSON(w, http.StatusOK, map[string]any{
+		"id": user.ID, "handle": user.Handle, "role": user.Role,
+	})
+}
+
+// setSessionCookie 是普通登录与两步验证登录共用的 Cookie 出口，安全属性只有这一处。
+func setSessionCookie(w http.ResponseWriter, h *Handler, token string) {
 	http.SetCookie(w, &http.Cookie{
 		Name:     h.cookieName(),
 		Value:    token,
@@ -159,9 +186,6 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		SameSite: http.SameSiteStrictMode,
 		Expires:  time.Now().UTC().Add(h.cfg.SessionAbsoluteTTL),
 		MaxAge:   int(h.cfg.SessionAbsoluteTTL.Seconds()),
-	})
-	httpserver.JSON(w, http.StatusOK, map[string]any{
-		"id": user.ID, "handle": user.Handle, "role": user.Role,
 	})
 }
 

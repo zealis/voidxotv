@@ -39,6 +39,29 @@
 
 <!-- 下次改动写在这里；发布时由 bump-version.mjs 提升为正式版本条目。 -->
 
+## [0.36.0] - 2026-11-16
+
+### 新增
+
+- **前台账号也能开启两步验证（TOTP + 一次性恢复码，参考 Owlsgo `twofa` 插件）**：
+  - `migrations/000027_user_totp`：`users.totp_secret` / `totp_recovery`（恢复码只存
+    SHA-256 哈希，明文只在启用 / 重置那一次展示）。
+  - `POST /api/v1/me/totp/{setup,enable,disable,recovery}`、`GET /api/v1/me/totp`：
+    待启用密钥先放 Redis 5 分钟，验证一次动态码才落库；输错码不清密钥，可原地重试。
+    关闭与重置恢复码要求 step-up（重新输入登录密码）。
+  - 登录新增 `POST /api/v1/auth/totp/verify`：密码正确但账号开启了两步验证时，
+    `/auth/login` 只回一次性挑战不发 Cookie；动态码或恢复码通过后才签发会话。
+    挑战用 Redis GETDEL 原子消费，输错不清挑战（可重试）且 attempt 走频控。
+  - 设置页「账号」分组新增两步验证状态与开启 / 关闭 / 重置入口；登录页在挑战态
+    显示动态码 / 恢复码输入步骤。`totp.OTPAuthURI` 补齐 URL 转义，二维码串更稳。
+- **TOTP 启用增加二维码，布局重新排过**：新增 `base/QrCode.vue`（`qrcode` 包本地生成
+  PNG data URL，密钥不外发），后台「启用二次验证」与前台「开启两步验证」都改为
+  「二维码 + 可手动录入密钥 + 6 位动态码」两栏；后台 TOTP 区块补了留白与分隔线。
+  - `.tools/headless-test/m101-user-totp.js`：26 项全过（二维码渲染、错码重试、
+    启用 / 状态、登录挑战动态码与恢复码、挑战不可重放、恢复码扣减、step-up 关闭、
+    关闭后密码登录）。
+  - `internal/platform/totp` 新单测：恢复码哈希 / 一次性、otpauth URL 转义。
+
 ## [0.35.2] - 2026-11-16
 
 ### 改进

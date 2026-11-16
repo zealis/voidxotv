@@ -2,6 +2,7 @@ package totp
 
 import (
 	"encoding/base32"
+	"strings"
 	"testing"
 	"time"
 )
@@ -69,4 +70,41 @@ func indexOf(haystack, needle string) int {
 		}
 	}
 	return -1
+}
+
+func TestRecoveryCodesHashedAndSingleUse(t *testing.T) {
+	plain, hashes, err := NewRecoveryCodes(8)
+	if err != nil || len(plain) != 8 || len(hashes) != 8 {
+		t.Fatalf("生成恢复码失败: plain=%d hashes=%d err=%v", len(plain), len(hashes), err)
+	}
+	for i := range plain {
+		if plain[i] == hashes[i] {
+			t.Fatal("恢复码明文与哈希不能相同")
+		}
+		if len(plain[i]) != 16 {
+			t.Fatalf("恢复码长度 = %d，期望 16", len(plain[i]))
+		}
+	}
+	remaining, ok := MatchRecoveryCode(hashes, plain[0])
+	if !ok || len(remaining) != 7 {
+		t.Fatalf("首次使用应成功且扣掉一个，remaining=%d ok=%v", len(remaining), ok)
+	}
+	remaining2, ok := MatchRecoveryCode(remaining, plain[0])
+	if ok || len(remaining2) != 7 {
+		t.Fatalf("同一个恢复码不能重复使用，remaining=%d ok=%v", len(remaining2), ok)
+	}
+	// 大小写与空格不影响输入，库里仍只存哈希。
+	if _, ok := MatchRecoveryCode(remaining, " "+plain[1]+" "); !ok {
+		t.Fatal("恢复码应容忍首尾空格")
+	}
+}
+
+func TestOTPAuthURIEncodesAccount(t *testing.T) {
+	uri := OTPAuthURI("ABC123", "夜街", "me@example.com")
+	if !strings.Contains(uri, "secret=ABC123") || !strings.Contains(uri, "issuer=") {
+		t.Fatalf("otpauth 参数缺失: %s", uri)
+	}
+	if !strings.Contains(uri, "me%40example.com") {
+		t.Fatalf("@ 未转义: %s", uri)
+	}
 }

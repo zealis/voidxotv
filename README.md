@@ -93,6 +93,19 @@ node scripts/dev.mjs reset-limits  # 清空登录限流计数（手测输错密�
 （`Noto-3D-Emoji-Fonts`），按 [SIL OFL 1.1](https://scripts.sil.org/OFL) 授权；
 许可证随资源放在 `apps/web/public/emoji3d/LICENSE`。
 
+## 两步验证
+
+前台账号（设置 → 账号 → 两步验证）与后台账号（系统设置 → 安全与参数）都支持 TOTP：
+验证器 App 扫二维码或手动录入密钥，输入一次 6 位动态码后才真正启用。
+
+- 二维码由前端本地生成（`qrcode` 包），`otpauth://` 链接与密钥不会发给任何第三方服务。
+- 待启用密钥只放 Redis 5 分钟，输错动态码不会烧掉密钥；验证通过才写进 `users.totp_secret`。
+- 启用时生成 8 个恢复码，**明文只显示一次**，库里只有 SHA-256 哈希；每个恢复码用一次即作废。
+- 登录时密码正确也不会立刻发会话：开启两步验证的账号先拿一次性挑战（Redis 5 分钟），
+  动态码或恢复码校验通过才签发 Cookie。验证码输错可在同一步重试，尝试次数受限流约束。
+- 关闭两步验证、重置恢复码属于敏感操作，需要重新输入登录密码换 step-up 令牌。
+- 存储迁移：`000027_user_totp`（`totp_secret` / `totp_recovery`）。
+
 ## 版本与更新日志
 
 - 版本号的事实来源是根目录 [`VERSION`](VERSION)，变更记录见 [`CHANGELOG.md`](CHANGELOG.md)。
