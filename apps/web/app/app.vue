@@ -32,6 +32,8 @@ useHead(() => ({
   <VpAuthDialog />
   <!-- 删除作品 / 评论 / 图片 / 头像前的身份确认。 -->
   <StepUpDialog />
+  <!-- 人机验证：点击登录 / 注册 / 发验证码后才弹，不占表单位置。 -->
+  <CaptchaDialog />
 </template>
 
 <style>

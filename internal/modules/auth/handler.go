@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/yejie/voidxotv/internal/platform/avatar"
+	"github.com/yejie/voidxotv/internal/platform/captcha"
 	"github.com/yejie/voidxotv/internal/platform/config"
 	"github.com/yejie/voidxotv/internal/platform/httpserver"
 	"github.com/yejie/voidxotv/internal/platform/httpx"
@@ -88,6 +89,8 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/auth/step-up", h.RequireAuth(h.RequireCSRF(http.HandlerFunc(h.stepUp))))
 	// 找回密码（§11.7）：公开端点，频控在处理器内做。
 	mux.HandleFunc("GET /api/v1/auth/captcha", h.captcha)
+	// 人机验证的公开配置（provider + site key），登录页据此决定是否弹窗。
+	mux.HandleFunc("GET /api/v1/auth/captcha/config", h.captchaConfig)
 	mux.HandleFunc("POST /api/v1/auth/password/reset-request", h.resetRequestCode)
 	mux.HandleFunc("POST /api/v1/auth/password/reset", h.resetConfirmHandler)
 	// 随机头像预览代理：前端 CSP 只允许 'self' 与自有媒体源，不能直接 <img> 外链
@@ -114,10 +117,28 @@ func (h *Handler) avatarPreview(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(data)
 }
 
+// requireCaptcha 给未认证入口统一过一次人机验证；未启用时直接放行。
+func (h *Handler) requireCaptcha(w http.ResponseWriter, r *http.Request, payload captcha.Payload) bool {
+	if err := h.svc.human.Require(r.Context(), payload, clientIP(r)); err != nil {
+		h.writeError(w, r, err)
+		return false
+	}
+	return true
+}
+
+// captchaConfig 是公开探针：前端据此决定点击按钮后要不要弹「安全验证」。
+// 只下发 provider 与 site key，secret 永不出服务端。
+func (h *Handler) captchaConfig(w http.ResponseWriter, r *http.Request) {
+	cfg := h.svc.human.Current(r.Context())
+	httpserver.JSON(w, http.StatusOK, cfg.Public())
+}
+
 // registerRequest 只收邮箱与密码：夜街号与默认昵称由服务端生成。
 type registerRequest struct {
 	Email    string `json:"email"`
 	Password string `json:"password"`
+	// Captcha 是「安全验证」弹窗拿到的结果；未启用人机验证时可以为空。
+	Captcha captcha.Payload `json:"captcha"`
 }
 
 func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
@@ -128,6 +149,7 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 	}
 	user, err := h.svc.Register(r.Context(), RegisterInput{
 		Email: request.Email, Password: request.Password,
+		IPAddress: clientIP(r), Captcha: request.Captcha,
 	})
 	if err != nil {
 		h.writeError(w, r, err)
@@ -148,11 +170,12 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 }
 
 type loginRequest struct {
-	Email    string `json:"email"`
-	Account  string `json:"account"`
-	Handle   string `json:"handle"` // 旧字段：前台已不再发送，保留给 curl / 既有脚本
-	Password string `json:"password"`
-	DeviceID string `json:"device_id"`
+	Email    string          `json:"email"`
+	Account  string          `json:"account"`
+	Handle   string          `json:"handle"` // 旧字段：前台已不再发送，保留给 curl / 既有脚本
+	Password string          `json:"password"`
+	DeviceID string          `json:"device_id"`
+	Captcha  captcha.Payload `json:"captcha"`
 }
 
 func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
@@ -174,6 +197,7 @@ func (h *Handler) login(w http.ResponseWriter, r *http.Request) {
 		DeviceID:  request.DeviceID,
 		IPAddress: clientIP(r),
 		UserAgent: r.UserAgent(),
+		Captcha:   request.Captcha,
 	})
 	if err != nil {
 		h.writeError(w, r, err)
@@ -308,6 +332,11 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		w.Header().Set("Retry-After", "60")
 	case errors.Is(err, ErrUnauthorized):
 		status, code, message = http.StatusUnauthorized, "unauthorized", "authentication required"
+	case errors.Is(err, captcha.ErrRequired):
+		// 前端据此弹「安全验证」弹窗，通过后带 token 重试同一次提交。
+		status, code, message = http.StatusBadRequest, "captcha_required", "请先完成安全验证"
+	case errors.Is(err, captcha.ErrInvalid):
+		status, code, message = http.StatusBadRequest, "captcha_invalid", "安全验证未通过，请重试"
 	}
 	if status == http.StatusInternalServerError {
 		h.log.Error("auth error", "error", err, "path", r.URL.Path)

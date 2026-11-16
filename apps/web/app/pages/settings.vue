@@ -341,6 +341,8 @@ function openPassword() {
   pwd.error = ''
 }
 
+const human = useCaptcha()
+
 async function changePassword() {
   pwd.error = ''
   if (pwd.next.length < 8) { pwd.error = '新密码至少 8 个字符'; return }
@@ -348,10 +350,10 @@ async function changePassword() {
   if (pwd.next === pwd.current) { pwd.error = '新密码不能与当前密码相同'; return }
   pwd.busy = true
   try {
-    await api('/api/v1/me/password', {
+    await human.submit((payload) => api('/api/v1/me/password', {
       method: 'POST',
-      body: { current_password: pwd.current, new_password: pwd.next },
-    })
+      body: { current_password: pwd.current, new_password: pwd.next, captcha: payload },
+    }))
     pwd.open = false
     flashSaved('密码已更新，请重新登录')
     // 服务端已吊销全部会话（§11.4）：回登录页重新认证。

@@ -1,5 +1,6 @@
 // 通行密钥前端流程：begin 拿 challenge → 浏览器生物验证 → finish 校验。
 // 所有密钥材料只留在 authenticator 与服务端，前端不持有私钥。
+import type { CaptchaPayload } from '~/composables/useCaptcha'
 import {
   passkeySupported, prepareCreation, prepareRequest, serializeCredential,
 } from '~/utils/passkey'
@@ -73,10 +74,12 @@ export function usePasskey() {
     return result.passkey
   }
 
-  async function login(): Promise<{ id: number; handle: string; role: string }> {
+  async function login(payload?: CaptchaPayload): Promise<{ id: number; handle: string; role: string }> {
     if (!passkeySupported()) throw new Error('当前浏览器不支持通行密钥')
     const options = await api<PasskeyOption>('/api/v1/auth/passkey/login/begin', {
       method: 'POST', csrf: false,
+      // 启用人机验证后 begin 需要先出示凭证；未启用时后端忽略这个字段。
+      body: payload ? { captcha: payload } : undefined,
     })
     const credential = await requestCredential(options)
     return await api('/api/v1/auth/passkey/login/finish', {

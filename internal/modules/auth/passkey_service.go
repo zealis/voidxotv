@@ -13,6 +13,7 @@ import (
 	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 
+	"github.com/yejie/voidxotv/internal/platform/captcha"
 	"github.com/yejie/voidxotv/internal/platform/config"
 )
 
@@ -183,7 +184,10 @@ func (s *Service) beginPasskeyLogin(ctx context.Context, kind string) (*protocol
 	return assertion, token, err
 }
 
-func (s *Service) BeginPasskeyLogin(ctx context.Context) (*protocol.CredentialAssertion, string, error) {
+func (s *Service) BeginPasskeyLogin(ctx context.Context, payload captcha.Payload, ip string) (*protocol.CredentialAssertion, string, error) {
+	if err := s.human.Require(ctx, payload, ip); err != nil {
+		return nil, "", err
+	}
 	return s.beginPasskeyLogin(ctx, ceremonyLogin)
 }
 

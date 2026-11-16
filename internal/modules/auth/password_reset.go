@@ -26,6 +26,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/redis/go-redis/v9"
 
+	"github.com/yejie/voidxotv/internal/platform/captcha"
 	"github.com/yejie/voidxotv/internal/platform/httpserver"
 )
 
@@ -252,9 +253,10 @@ func (h *Handler) captcha(w http.ResponseWriter, r *http.Request) {
 }
 
 type resetRequest struct {
-	Email         string `json:"email"`
-	CaptchaID     string `json:"captcha_id"`
-	CaptchaAnswer string `json:"captcha_answer"`
+	Email         string          `json:"email"`
+	CaptchaID     string          `json:"captcha_id"`
+	CaptchaAnswer string          `json:"captcha_answer"`
+	Captcha       captcha.Payload `json:"captcha"`
 }
 
 // resetRequestCode 处理找回密码第一步：校验邮箱 + IP 频控，
@@ -263,6 +265,9 @@ func (h *Handler) resetRequestCode(w http.ResponseWriter, r *http.Request) {
 	var request resetRequest
 	if err := httpserver.DecodeJSON(r, &request); err != nil {
 		h.writeError(w, r, err)
+		return
+	}
+	if !h.requireCaptcha(w, r, request.Captcha) {
 		return
 	}
 	email := NormalizeEmail(request.Email)
@@ -313,9 +318,10 @@ func (h *Handler) resetRequestCode(w http.ResponseWriter, r *http.Request) {
 }
 
 type resetConfirm struct {
-	Email       string `json:"email"`
-	Code        string `json:"code"`
-	NewPassword string `json:"new_password"`
+	Email       string          `json:"email"`
+	Code        string          `json:"code"`
+	NewPassword string          `json:"new_password"`
+	Captcha     captcha.Payload `json:"captcha"`
 }
 
 // resetConfirmHandler 处理找回密码第二步：验证码 + 新密码。
@@ -324,6 +330,9 @@ func (h *Handler) resetConfirmHandler(w http.ResponseWriter, r *http.Request) {
 	var request resetConfirm
 	if err := httpserver.DecodeJSON(r, &request); err != nil {
 		h.writeError(w, r, err)
+		return
+	}
+	if !h.requireCaptcha(w, r, request.Captcha) {
 		return
 	}
 	email := NormalizeEmail(request.Email)

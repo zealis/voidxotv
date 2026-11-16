@@ -16,7 +16,9 @@ import (
 
 	"github.com/yejie/voidxotv/internal/modules/auth"
 	"github.com/yejie/voidxotv/internal/modules/spam"
+	"github.com/yejie/voidxotv/internal/platform/captcha"
 	"github.com/yejie/voidxotv/internal/platform/httpserver"
+	"github.com/yejie/voidxotv/internal/platform/httpx"
 	"github.com/yejie/voidxotv/internal/platform/objectstore"
 	"github.com/yejie/voidxotv/internal/platform/ratelimit"
 )
@@ -39,7 +41,12 @@ type Handler struct {
 	sessions *auth.SessionStore
 	// rate 是写接口限流（头像 / 资料），未注入时不限制。
 	rate *ratelimit.Limiter
+	// human 是改密等未认证入口的人机验证；未注入时放行。
+	human *captcha.Service
 }
+
+// SetCaptcha 注入人机验证服务。
+func (h *Handler) SetCaptcha(service *captcha.Service) { h.human = service }
 
 func NewHandler(repo *Repository, authHandler *auth.Handler, log *slog.Logger) *Handler {
 	return &Handler{repo: repo, auth: authHandler, log: log}
@@ -173,10 +180,15 @@ func (h *Handler) patchProfile(w http.ResponseWriter, r *http.Request) {
 // 所有已登录设备（含当前设备）回到登录页重新认证。
 func (h *Handler) changePassword(w http.ResponseWriter, r *http.Request) {
 	var request struct {
-		CurrentPassword string `json:"current_password"`
-		NewPassword     string `json:"new_password"`
+		CurrentPassword string          `json:"current_password"`
+		NewPassword     string          `json:"new_password"`
+		Captcha         captcha.Payload `json:"captcha"`
 	}
 	if err := httpserver.DecodeJSON(r, &request); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	if err := h.human.Require(r.Context(), request.Captcha, httpx.ClientIP(r)); err != nil {
 		h.fail(w, r, err)
 		return
 	}
@@ -402,6 +414,10 @@ func (h *Handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 		httpserver.Error(w, http.StatusServiceUnavailable, "storage_unavailable", err.Error(), requestID)
 	case errors.Is(err, pgx.ErrNoRows):
 		httpserver.Error(w, http.StatusNotFound, "not_found", "账号不存在", requestID)
+	case errors.Is(err, captcha.ErrRequired):
+		httpserver.Error(w, http.StatusBadRequest, "captcha_required", "请先完成安全验证", requestID)
+	case errors.Is(err, captcha.ErrInvalid):
+		httpserver.Error(w, http.StatusBadRequest, "captcha_invalid", "安全验证未通过，请重试", requestID)
 	default:
 		h.log.Error("settings failed", "error", err, "path", r.URL.Path)
 		httpserver.Error(w, http.StatusInternalServerError, "internal_error", "操作失败", requestID)

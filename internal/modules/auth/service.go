@@ -12,6 +12,7 @@ import (
 
 	"github.com/go-webauthn/webauthn/webauthn"
 
+	"github.com/yejie/voidxotv/internal/platform/captcha"
 	"github.com/yejie/voidxotv/internal/platform/config"
 )
 
@@ -50,7 +51,12 @@ type Service struct {
 	// passkey 为 nil 表示站点 URL 配置无法构造 WebAuthn，通行密钥接口返回 503，
 	// 其余登录方式不受影响。
 	passkey *webauthn.WebAuthn
+	// human 是登录 / 注册等未认证入口的人机验证；nil 表示未启用。
+	human *captcha.Service
 }
+
+// SetCaptcha 注入人机验证（组装层调用；未注入时全部放行）。
+func (s *Service) SetCaptcha(service *captcha.Service) { s.human = service }
 
 func NewService(repo *Repository, sessions *SessionStore, limiter *LoginLimiter,
 	cfg config.Config, log *slog.Logger) *Service {
@@ -71,11 +77,17 @@ func NewService(repo *Repository, sessions *SessionStore, limiter *LoginLimiter,
 
 // RegisterInput 只需要邮箱与密码：夜街号（= 用户 ID）与默认昵称由数据库生成。
 type RegisterInput struct {
-	Email    string
-	Password string
+	Email     string
+	Password  string
+	IPAddress string
+	// Captcha 是前端弹窗拿到的验证结果；服务端启用人机验证时必须携带。
+	Captcha captcha.Payload
 }
 
 func (s *Service) Register(ctx context.Context, input RegisterInput) (User, error) {
+	if err := s.human.Require(ctx, input.Captcha, input.IPAddress); err != nil {
+		return User{}, err
+	}
 	email := NormalizeEmail(input.Email)
 	if !ValidEmail(email) {
 		return User{}, ErrInvalidEmail
@@ -98,6 +110,9 @@ type LoginInput struct {
 	DeviceID  string
 	IPAddress string
 	UserAgent string
+	// Captcha 只在「这次请求就要签发会话」时才被校验：开了两步验证的账号
+	// 第一步不要求，等动态码那一步再要，避免一个登录流程弹两次。
+	Captcha captcha.Payload
 }
 
 // LoginResult 分两种：普通账号直接拿到 Token；开启两步验证的账号先拿 Challenge，
@@ -143,6 +158,10 @@ func (s *Service) Login(ctx context.Context, input LoginInput) (LoginResult, err
 			return LoginResult{}, err
 		}
 		return LoginResult{Challenge: challenge, User: user}, nil
+	}
+	// 走到这里说明这次请求就要签发会话：未开两步验证的账号在这里过一次人机验证。
+	if err := s.human.Require(ctx, input.Captcha, input.IPAddress); err != nil {
+		return LoginResult{}, err
 	}
 	token, err := s.issueSession(ctx, user, input)
 	if err != nil {

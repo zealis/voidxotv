@@ -33,6 +33,7 @@ import (
 	"github.com/yejie/voidxotv/internal/modules/upload"
 	"github.com/yejie/voidxotv/internal/platform/buildinfo"
 	"github.com/yejie/voidxotv/internal/platform/cache"
+	"github.com/yejie/voidxotv/internal/platform/captcha"
 	"github.com/yejie/voidxotv/internal/platform/config"
 	"github.com/yejie/voidxotv/internal/platform/database"
 	"github.com/yejie/voidxotv/internal/platform/httpx"
@@ -85,6 +86,9 @@ func run() error {
 	// 写接口限流：上传 / 评论 / 点赞 / 收藏 / 弹幕 / 举报等，按「用户 + 动作」计数。
 	rateLimiter := ratelimit.New(cacheStore.Client(), log)
 	authService := auth.NewService(authRepository, sessionStore, loginLimiter, cfg, log)
+	// 人机验证：未认证入口（登录 / 注册 / 找回密码 / 改密 / 通行密钥登录）共用一份配置。
+	captchaService := captcha.New(db, log)
+	authService.SetCaptcha(captchaService)
 	authHandler := auth.NewHandler(authService, cfg, log)
 	// 找回密码（§11.7）：验证码 / 频控 / 图形验证码状态存 Redis。
 	authHandler.SetVerificationStore(auth.NewVerificationStore(cacheStore.Client()))
@@ -99,6 +103,7 @@ func run() error {
 	aggregator := stats.NewAggregator(db, cacheStore.Client(), log)
 	var posterResolver admin.StoreResolver
 	adminHandler := admin.NewHandler(adminRepo, adminSessions, cfg, log, nil, aggregator)
+	adminHandler.SetCaptcha(captchaService)
 	interactionsHandler := interactions.NewHandler(db,
 		stats.NewCounters(cacheStore.Client()), authHandler, adminRepo, log)
 	notificationsHandler := notifications.NewHandler(db, authHandler, log)
@@ -115,6 +120,7 @@ func run() error {
 	interactionsHandler.SetRateLimiter(rateLimiter)
 	danmakuHandler.SetRateLimiter(rateLimiter)
 	settingsHandler.SetRateLimiter(rateLimiter)
+	settingsHandler.SetCaptcha(captchaService)
 
 	// S3 is optional at boot: the API stays available for health/auth/content even if the bucket is down.
 	var uploadHandler *upload.Handler

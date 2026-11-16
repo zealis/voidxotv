@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/yejie/voidxotv/internal/platform/captcha"
 	"github.com/yejie/voidxotv/internal/platform/httpserver"
 )
 
@@ -142,7 +143,17 @@ func (h *Handler) passkeyDelete(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) passkeyLoginBegin(w http.ResponseWriter, r *http.Request) {
-	assertion, token, err := h.svc.BeginPasskeyLogin(r.Context())
+	// 这个接口原来是无 body 的 POST；启用人机验证后前端会补一个 {captcha:{...}}。
+	var request struct {
+		Captcha captcha.Payload `json:"captcha"`
+	}
+	if r.ContentLength > 0 {
+		if err := httpserver.DecodeJSON(r, &request); err != nil {
+			h.writeError(w, r, err)
+			return
+		}
+	}
+	assertion, token, err := h.svc.BeginPasskeyLogin(r.Context(), request.Captcha, clientIP(r))
 	if err != nil {
 		h.writePasskeyError(w, r, err)
 		return

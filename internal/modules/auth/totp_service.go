@@ -89,6 +89,10 @@ func (s *Service) ResetRecoveryCodes(ctx context.Context, userID int64) ([]strin
 // CompleteTOTPLogin 用挑战令牌 + 动态码 / 恢复码换取正式会话。
 // 挑战一次性消费：拿不到挑战就没有登录，避免绕过第二因子。
 func (s *Service) CompleteTOTPLogin(ctx context.Context, challenge, code string, input LoginInput) (string, User, error) {
+	// 密码那一步已经过了，这里是真正签发会话的一步：人机验证只在这里要一次。
+	if err := s.human.Require(ctx, input.Captcha, input.IPAddress); err != nil {
+		return "", User{}, err
+	}
 	userID, err := s.sessions.GetTOTPChallenge(ctx, challenge)
 	if err != nil {
 		return "", User{}, ErrUnauthorized

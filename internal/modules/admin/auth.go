@@ -20,6 +20,7 @@ import (
 	"github.com/go-webauthn/webauthn/webauthn"
 	goredis "github.com/redis/go-redis/v9"
 	"github.com/yejie/voidxotv/internal/modules/auth"
+	"github.com/yejie/voidxotv/internal/platform/captcha"
 	"github.com/yejie/voidxotv/internal/platform/config"
 	"github.com/yejie/voidxotv/internal/platform/httpserver"
 	"github.com/yejie/voidxotv/internal/platform/httpx"
@@ -313,7 +314,12 @@ type Handler struct {
 	avatarSetter AvatarSetter
 	// passkey 为 nil 时后台通行密钥接口返回 503，密码 / TOTP 登录不受影响。
 	passkey *webauthn.WebAuthn
+	// captcha 是前台入口的人机验证配置与校验，由组装层注入。
+	captcha *captcha.Service
 }
+
+// SetCaptcha 注入人机验证服务（后台只读写配置，不做判定）。
+func (h *Handler) SetCaptcha(service *captcha.Service) { h.captcha = service }
 
 // AvatarSetter 给指定用户设置一张随机头像；返回签名地址。
 type AvatarSetter func(ctx context.Context, userID int64, seed string) (string, error)

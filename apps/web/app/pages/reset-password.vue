@@ -19,6 +19,8 @@ const errorText = ref('')
 const message = ref('')
 const captcha = ref<{ id: string; svg: string } | null>(null)
 const captchaAnswer = ref('')
+// 人机验证：只在服务端回 captcha_required 时弹窗，图形码继续作为超限兜底。
+const human = useCaptcha()
 
 async function loadCaptcha() {
   try {
@@ -37,14 +39,16 @@ async function requestCode() {
   }
   busy.value = true
   try {
-    const data = await api<{ message: string }>('/api/v1/auth/password/reset-request', {
-      method: 'POST',
-      body: {
-        email: email.value.trim().toLowerCase(),
-        captcha_id: captcha.value?.id || undefined,
-        captcha_answer: captchaAnswer.value || undefined,
-      },
-    })
+    const data = await human.submit((payload) =>
+      api<{ message: string }>('/api/v1/auth/password/reset-request', {
+        method: 'POST',
+        body: {
+          email: email.value.trim().toLowerCase(),
+          captcha_id: captcha.value?.id || undefined,
+          captcha_answer: captchaAnswer.value || undefined,
+          captcha: payload,
+        },
+      }))
     message.value = data.message
     step.value = 'confirm'
   } catch (error) {
@@ -66,14 +70,15 @@ async function confirmReset() {
   if (next.value !== confirmNext.value) { errorText.value = '两次输入的新密码不一致'; return }
   busy.value = true
   try {
-    await api('/api/v1/auth/password/reset', {
+    await human.submit((payload) => api('/api/v1/auth/password/reset', {
       method: 'POST',
       body: {
         email: email.value.trim().toLowerCase(),
         code: code.value.trim(),
         new_password: next.value,
+        captcha: payload,
       },
-    })
+    }))
     step.value = 'done'
   } catch (error) {
     errorText.value = error instanceof Error ? error.message : String(error)

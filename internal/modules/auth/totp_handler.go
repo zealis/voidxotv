@@ -4,15 +4,17 @@ import (
 	"errors"
 	"net/http"
 
+	"github.com/yejie/voidxotv/internal/platform/captcha"
 	"github.com/yejie/voidxotv/internal/platform/httpserver"
 )
 
 // verifyTOTPLogin 是登录第二步：一次性挑战 + 动态码 / 恢复码 → 正式会话。
 func (h *Handler) verifyTOTPLogin(w http.ResponseWriter, r *http.Request) {
 	var request struct {
-		Challenge string `json:"challenge"`
-		Code      string `json:"code"`
-		DeviceID  string `json:"device_id"`
+		Challenge string          `json:"challenge"`
+		Code      string          `json:"code"`
+		DeviceID  string          `json:"device_id"`
+		Captcha   captcha.Payload `json:"captcha"`
 	}
 	if err := httpserver.DecodeJSON(r, &request); err != nil {
 		h.writeError(w, r, err)
@@ -22,6 +24,7 @@ func (h *Handler) verifyTOTPLogin(w http.ResponseWriter, r *http.Request) {
 		DeviceID:  request.DeviceID,
 		IPAddress: clientIP(r),
 		UserAgent: r.UserAgent(),
+		Captcha:   request.Captcha,
 	})
 	if err != nil {
 		h.writeTOTPError(w, r, err)

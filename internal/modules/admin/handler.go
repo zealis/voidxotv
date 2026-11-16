@@ -102,6 +102,11 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		h.wrap(PermSettingsWrite, true, h.downloadSpamLexicon))
 	mux.Handle("POST /api/v1/admin/settings/spam/test",
 		h.wrap(PermSettingsRead, false, h.testSpam))
+	// 人机验证：只在这四家里选（Turnstile / Geetest v4 / reCAPTCHA / hCaptcha）。
+	mux.Handle("GET /api/v1/admin/settings/captcha",
+		h.wrap(PermSettingsRead, false, h.captchaConfig))
+	mux.Handle("PUT /api/v1/admin/settings/captcha",
+		h.wrap(PermSettingsWrite, true, h.updateCaptchaConfig))
 
 	// 账号与权限（§4.7）：只有超管能看/改，改完吊销目标会话强制重新登录。
 	mux.Handle("GET /api/v1/admin/accounts", h.wrap(PermAccountRead, false, h.accounts))

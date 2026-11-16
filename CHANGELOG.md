@@ -39,6 +39,36 @@
 
 <!-- 下次改动写在这里；发布时由 bump-version.mjs 提升为正式版本条目。 -->
 
+## [0.42.0] - 2026-11-16
+
+### 新增
+
+- **人机验证（登录 / 注册 / 找回密码 / 改密 / 通行密钥登录）**：后台「功能开关 →
+  人机验证」可选 Cloudflare Turnstile、极验 Geetest v4、Google reCAPTCHA、hCaptcha 四家。
+  - 后端 `internal/platform/captcha`：配置存 `system_settings` 的 `captcha.*`（provider /
+    site_key / secret_key），30 秒缓存 + 后台保存后主动失效；`Require` 是统一闸门，
+    未启用直接放行，启用后缺 token 返回 400 `captcha_required`，校验失败返回
+    `captcha_invalid`。四家分别走各自 siteverify；极验按 v4 口径拼
+    `sign_token=HMAC-SHA256(lot_number, captcha_key)` 并同时看 `status` 与 `result`；
+    上游超时 / 报错一律按不通过（fail-closed）。
+  - 接入点：注册、登录（**只在这次请求就要签发会话时校验**）、两步验证动态码、
+    通行密钥登录 begin、找回密码发码与确认、修改密码。
+  - **一个流程只验证一次**：开了两步验证的账号，密码那一步不要求人机验证，
+    等动态码那一步才要求；前端据此只在第二次提交时弹窗。
+  - 后台 `GET/PUT /api/v1/admin/settings/captcha`（保存需 step-up，写审计）；
+    secret 只写不读，接口只回 `secret_configured`。
+  - 前端 `base/CaptchaDialog.vue` + `useCaptcha`：白卡弹窗（标题「安全验证」、
+    说明、组件区、服务商名、取消），四家 SDK 按需加载；**组件不在表单里**，
+    点击按钮提交后收到 `captcha_required` 才弹出，通过后带结果自动重试原提交一次。
+    弹窗挂载点用独立 div，避免 `replaceChildren` 删掉 Vue 的 v-if 注释锚点。
+  - CSP 放行四家的脚本 / iframe / 图片域名（静态白名单，服务端只认启用的那一家）。
+  - 回归：`m114-captcha.js` 13 项（公开配置不下发 secret、注册缺 token 被拒、
+    未开 2FA 登录要验证、开 2FA 密码步不验证而动态码步验证）；`m115-captcha-ui.js`
+    12 项（弹窗出现 / 组件不在表单 / 通过后自动登录 / 2FA 只弹一次）；
+    `m116-admin-captcha-ui.js` 7 项（功能开关面板、四家下拉、secret 不回显）；
+    `internal/platform/captcha` 5 个单测（Turnstile 通过/失败、上游故障 fail-closed、
+    极验字段与 result 判定、secret 不下发）。
+
 ## [0.41.0] - 2026-11-16
 
 ### 新增

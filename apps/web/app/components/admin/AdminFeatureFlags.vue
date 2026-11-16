@@ -102,6 +102,69 @@ const testResult = ref<SpamTestResult | null>(null)
 const adminReason = (cause: unknown) =>
   cause instanceof Error ? cause.message : '操作失败，请稍后再试'
 
+// 人机验证：只在登录 / 注册 / 找回密码 / 改密 / 通行密钥登录前弹窗，不占表单位置。
+interface CaptchaConfig {
+  provider: string
+  site_key: string
+  secret_configured: boolean
+  enabled: boolean
+}
+const captcha = reactive<CaptchaConfig>({
+  provider: 'off', site_key: '', secret_configured: false, enabled: false,
+})
+const captchaSecret = ref('')
+const captchaError = ref('')
+const captchaSaving = ref(false)
+
+const captchaProviders = [
+  { value: 'off', label: '关闭' },
+  { value: 'turnstile', label: 'Cloudflare Turnstile' },
+  { value: 'geetest', label: '极验 Geetest v4' },
+  { value: 'recaptcha', label: 'Google reCAPTCHA' },
+  { value: 'hcaptcha', label: 'hCaptcha' },
+]
+
+// 极验把 Site Key 叫 captcha_id、Secret 叫 captcha_key，界面上仍用同一组标签。
+const siteKeyLabel = computed(() =>
+  captcha.provider === 'geetest' ? 'Captcha ID' : 'Site Key')
+const secretLabel = computed(() =>
+  captcha.provider === 'geetest' ? 'Captcha Key' : 'Secret Key')
+
+async function loadCaptcha() {
+  try {
+    const data = await request<{ config: CaptchaConfig }>('/api/v1/admin/settings/captcha')
+    Object.assign(captcha, data.config)
+    captchaSecret.value = ''
+    captchaError.value = ''
+  } catch (cause) {
+    captchaError.value = adminReason(cause)
+  }
+}
+
+async function saveCaptcha() {
+  if (captchaSaving.value) return
+  captchaSaving.value = true
+  captchaError.value = ''
+  try {
+    const data = await request<{ config: CaptchaConfig }>('/api/v1/admin/settings/captcha', {
+      method: 'PUT', csrf: true,
+      body: {
+        provider: captcha.provider,
+        site_key: captcha.site_key,
+        secret_key: captchaSecret.value,
+      },
+    })
+    Object.assign(captcha, data.config)
+    captchaSecret.value = ''
+    ElMessage.success(captcha.enabled ? '已保存，登录入口已开始验证' : '已保存')
+  } catch (cause) {
+    captchaError.value = adminReason(cause)
+    ElMessage.error(captchaError.value)
+  } finally {
+    captchaSaving.value = false
+  }
+}
+
 async function loadSpam() {
   try {
     const data = await request<{ config: SpamConfig }>('/api/v1/admin/settings/spam')
@@ -166,7 +229,7 @@ async function runSpamTest() {
   }
 }
 
-onMounted(() => { void load(); void loadSpam() })
+onMounted(() => { void load(); void loadSpam(); void loadCaptcha() })
 </script>
 
 <template>
@@ -314,6 +377,53 @@ onMounted(() => { void load(); void loadSpam() })
       <div v-if="writable" class="actions">
         <ElButton type="primary" :loading="spamSaving" @click="saveSpam">保存</ElButton>
         <ElButton :disabled="spamSaving" @click="loadSpam">重新读取</ElButton>
+      </div>
+      <p v-else class="hint">当前角色只有查看权限。</p>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <strong>人机验证</strong>
+        <span class="state" :class="{ on: captcha.enabled }">
+          {{ captcha.enabled ? '已启用' : '未启用' }}
+        </span>
+      </div>
+
+      <p v-if="captchaError" class="error">{{ captchaError }}</p>
+
+      <div class="form">
+        <label>服务商</label>
+        <ElSelect v-model="captcha.provider" :disabled="!writable" class="full">
+          <ElOption
+            v-for="item in captchaProviders" :key="item.value"
+            :label="item.label" :value="item.value"
+          />
+        </ElSelect>
+
+        <template v-if="captcha.provider !== 'off'">
+          <label>{{ siteKeyLabel }}</label>
+          <ElInput
+            v-model="captcha.site_key" class="full" :disabled="!writable"
+            placeholder="在服务商控制台创建站点后获得"
+          />
+
+          <label>{{ secretLabel }}</label>
+          <ElInput
+            v-model="captchaSecret" class="full" type="password" show-password
+            :disabled="!writable"
+            :placeholder="captcha.secret_configured ? '已配置，留空表示不修改' : '只保存在服务端'"
+          />
+        </template>
+
+        <p class="hint">
+          登录、注册、找回密码、修改密码与通行密钥登录在点击按钮后弹窗验证，不占用表单位置。
+          开了两步验证的账号只在输入动态码那一步验证一次。
+        </p>
+      </div>
+
+      <div v-if="writable" class="actions">
+        <ElButton type="primary" :loading="captchaSaving" @click="saveCaptcha">保存</ElButton>
+        <ElButton :disabled="captchaSaving" @click="loadCaptcha">重新读取</ElButton>
       </div>
       <p v-else class="hint">当前角色只有查看权限。</p>
     </div>
