@@ -46,7 +46,7 @@ func (r *Repository) ListUsers(ctx context.Context, query string, limit int) ([]
 	for rows.Next() {
 		var item AdminUserRow
 		if err := rows.Scan(&item.ID, &item.Handle, &item.Role, &item.Status,
-			&item.CreatedAt, &item.LastSanction, &item.ContentCount); err != nil {
+			&item.CreatedAt, &item.LastSanction, &item.ContentCount, &item.HasTOTP); err != nil {
 			return nil, err
 		}
 		result = append(result, item)

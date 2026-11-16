@@ -39,6 +39,15 @@
 
 <!-- 下次改动写在这里；发布时由 bump-version.mjs 提升为正式版本条目。 -->
 
+## [0.39.1] - 2026-11-16
+
+### 修复
+
+- **后台用户列表 500（`number of field descriptions must equal number of destinations`）**：
+  0.39.0 给 `ListUsers` 的 SQL 加了 `u.totp_secret <> ''` 却漏了对应的 `Scan` 目标，
+  用户管理页整页「操作失败」。补齐 `&item.HasTOTP`，并在回归脚本里加
+  「用户列表返回 has_totp」断言，避免再出现「接口加了列、扫描没跟上」。
+
 ## [0.39.0] - 2026-11-16
 
 ### 新增
