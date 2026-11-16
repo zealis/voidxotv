@@ -110,7 +110,7 @@ export function usePasskey() {
 
 // 后台账号：同样的浏览器流程，接口与 CSRF 走 useAdminApi 的独立会话。
 export function useAdminPasskey() {
-  const { request } = useAdminApi()
+  const { request, loadSession } = useAdminApi()
 
   async function register(): Promise<{ id: number; name: string }> {
     if (!passkeySupported()) throw new Error('当前浏览器不支持通行密钥')
@@ -138,6 +138,9 @@ export function useAdminPasskey() {
       method: 'POST',
       body: { token: options.challenge_token, response: serializeCredential(credential) },
     })
+    // 密码登录会在 login() 里写 session，通行密钥这一步只是发请求；
+    // 不刷新会话的话页面会停在登录页，用户看到的就是「点了没反应」。
+    await loadSession()
   }
 
   async function available(): Promise<boolean> {

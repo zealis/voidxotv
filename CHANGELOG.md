@@ -39,6 +39,19 @@
 
 <!-- 下次改动写在这里；发布时由 bump-version.mjs 提升为正式版本条目。 -->
 
+## [0.39.6] - 2026-11-16
+
+### 修复
+
+- **后台通行密钥验证通过后页面没反应**：接口都是 200、`last_used_at` 也更新了，
+  但界面停在登录页。根因是密码登录会在 `useAdminApi().login()` 里写 `session`，
+  而通行密钥只发了 `login/finish` 请求，没有刷新会话状态；`admin/index.vue` 的
+  `<AdminLogin>` 也没监听 `@success`，`session` 一直是 null。
+  - `useAdminPasskey().login()` 成功后调用 `loadSession()`，与密码登录保持同一出口。
+  - `apps/web/app/pages/admin/index.vue`：`<AdminLogin @success="loadSession" />` 兜底。
+  - 回归 `.tools/headless-test/m107-admin-passkey-land.js` 9 项全过：注册 →
+    清会话 → 点通行密钥登录 → 登录页消失、出现「数据概览」等导航、`/admin/auth/me` 200。
+
 ## [0.39.5] - 2026-11-16
 
 ### 修复

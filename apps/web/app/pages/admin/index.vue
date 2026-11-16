@@ -84,7 +84,7 @@ onBeforeUnmount(() => {
 <template>
   <div v-if="booting" class="boot">正在校验后台会话…</div>
 
-  <AdminLogin v-else-if="!session" />
+  <AdminLogin v-else-if="!session" @success="loadSession" />
 
   <div v-else class="admin-shell">
     <aside class="nav">
