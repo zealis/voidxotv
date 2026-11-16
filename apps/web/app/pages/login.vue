@@ -38,7 +38,11 @@ function readRemembered() {
 
 function remember(emailValue: string) {
   if (!import.meta.client || !emailValue) return
-  localStorage.setItem(REMEMBER_KEY, JSON.stringify({ email: emailValue, at: Date.now() }))
+  const entry = { email: emailValue, at: Date.now() }
+  localStorage.setItem(REMEMBER_KEY, JSON.stringify(entry))
+  // 同步内存里的状态：密码正确但停在两步验证页时，「返回登录」要能立刻
+  // 看到「继续使用这个账号 + 通行密钥登录」，否则等于无路可退。
+  remembered.value = entry
 }
 
 function switchAccount() {
@@ -53,6 +57,10 @@ async function loginWithPasskey() {
   passkeyBusy.value = true
   try {
     await passkey.login()
+    // 两步验证页也能直接走这条路：通行密钥本身就是第二因子，
+    // 动态码输不出来时（换了手机 / 时间不准 / 验证器删了）不至于被锁在门外。
+    totpChallenge.value = ''
+    totpCode.value = ''
     remember(remembered.value?.email || '')
     await navigateTo(redirectTarget())
   } catch (cause) {
@@ -64,9 +72,9 @@ async function loginWithPasskey() {
 
 onMounted(async () => {
   remembered.value = readRemembered()
-  if (remembered.value && passkey.supported) {
-    passkeyAvailable.value = await passkey.available()
-  }
+  // 无论有没有记住账号都要查：两步验证页也要能给出「改用通行密钥登录」，
+  // 那种场景下 remembered 往往是空的（换设备 / 清过缓存）。
+  if (passkey.supported) passkeyAvailable.value = await passkey.available()
   showPassword.value = !(remembered.value && passkeyAvailable.value)
 })
 const route = useRoute()
@@ -139,6 +147,9 @@ async function submit() {
     if (loginResult?.totp_required && loginResult.challenge) {
       totpChallenge.value = loginResult.challenge
       totpCode.value = ''
+      // 密码已经验过了，账号是确定的：从挑战页「返回登录」应该落到
+      // 「欢迎回来 + 通行密钥入口」，而不是再从零填一遍邮箱密码。
+      showPassword.value = false
       return
     }
     await navigateTo(redirectTarget())
@@ -192,6 +203,12 @@ async function submit() {
         <p v-if="errorText" class="error" role="alert">{{ errorText }}</p>
         <button class="primary" type="submit" :disabled="busy">
           {{ busy ? '验证中…' : '验证并登录' }}
+        </button>
+        <button
+          v-if="passkey.supported && passkeyAvailable" type="button" class="back-link"
+          :disabled="passkeyBusy" @click="loginWithPasskey"
+        >
+          {{ passkeyBusy ? '验证中…' : '改用通行密钥登录' }}
         </button>
         <button type="button" class="back-link" @click="totpChallenge = ''; errorText = ''">返回登录</button>
       </form>
