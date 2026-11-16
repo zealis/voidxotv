@@ -1,6 +1,6 @@
 {
   "name": "yejie",
-  "version": "0.39.6",
+  "version": "0.40.0",
   "private": true,
   "scripts": {
     "dev": "npm --prefix apps/web run dev",

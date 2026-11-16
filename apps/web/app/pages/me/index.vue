@@ -72,7 +72,41 @@ interface Card {
   raw?: ContentItem
 }
 
-const { api, getMe } = useApi()
+const { api, getMe, logout, clearCsrf } = useApi()
+// 退出登录：点一次进入待确认，3 秒内再点才真正退出（防误触）。
+// 只做二次确认、不要求密码——忘记密码的用户也必须能退出去。
+const signOutArmed = ref(false)
+const signingOut = ref(false)
+let signOutTimer: ReturnType<typeof setTimeout> | null = null
+
+function armSignOut() {
+  if (signingOut.value) return
+  if (signOutArmed.value) {
+    void confirmSignOut()
+    return
+  }
+  signOutArmed.value = true
+  if (signOutTimer) clearTimeout(signOutTimer)
+  signOutTimer = setTimeout(() => { signOutArmed.value = false }, 3000)
+}
+
+async function confirmSignOut() {
+  if (signingOut.value) return
+  signingOut.value = true
+  if (signOutTimer) clearTimeout(signOutTimer)
+  try {
+    await logout()
+  } catch { /* 会话可能已经失效，照样当作已退出 */ }
+  clearCsrf()
+  signOutArmed.value = false
+  await navigateTo('/')
+  signingOut.value = false
+}
+
+onBeforeUnmount(() => {
+  if (signOutTimer) clearTimeout(signOutTimer)
+})
+
 const asyncState = useAsyncState({ keepOnError: true })
 const { phase, errorText, partial, retrying } = asyncState
 
@@ -371,6 +405,12 @@ async function submitAppeal() {
             <NuxtLink to="/messages">消息</NuxtLink>
             <NuxtLink to="/settings">设置</NuxtLink>
             <NuxtLink to="/publish" class="publish">发布作品</NuxtLink>
+            <button
+              type="button" class="quick-exit" :class="{ armed: signOutArmed }"
+              :disabled="signingOut" @click="armSignOut"
+            >
+              {{ signingOut ? '退出中…' : signOutArmed ? '确认退出' : '安全退出' }}
+            </button>
           </nav>
         </div>
 
@@ -558,6 +598,20 @@ async function submitAppeal() {
   background: var(--vp-im-accent); border-color: var(--vp-im-accent);
   color: #fff; font-weight: 600;
 }
+/* 安全退出：与常用入口同尺寸的胶囊；第一次点击进入待确认，3 秒后自动复位。 */
+.quick-exit {
+  padding: 5px 12px; border-radius: 99px; font-size: 12px; white-space: nowrap;
+  font-family: inherit; cursor: pointer;
+  color: rgba(255, 255, 255, 0.78); background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+.quick-exit:hover { background: rgba(255, 255, 255, 0.16); color: #fff; }
+.quick-exit.armed {
+  /* 深一档的红：白字在 #ff6961 上对比度只有 ~2.4:1，读不清。 */
+  background: #c8322b; border-color: #c8322b;
+  color: #fff; font-weight: 600;
+}
+.quick-exit:disabled { opacity: 0.6; cursor: default; }
 .hero-body { display: flex; align-items: flex-start; gap: 22px; }
 .avatar {
   width: 104px; height: 104px; flex: none; border-radius: 50%; overflow: hidden;
