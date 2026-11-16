@@ -12,6 +12,7 @@ const busy = ref(false)
 const error = ref('')
 const hasPasskey = ref(false)
 const passkey = usePasskey()
+const adminPasskey = useAdminPasskey()
 
 watch(() => state.value.open, async (open) => {
   if (!open) return
@@ -20,11 +21,17 @@ watch(() => state.value.open, async (open) => {
   needTotp.value = false
   error.value = ''
   hasPasskey.value = false
-  if (state.value.scope !== 'user' || !passkey.supported) return
+  if (!passkey.supported) return
   try {
     // 通行密钥可以代替重新输密码，只有确实绑定过才给这个入口。
-    const me = await api<{ has_passkey?: boolean }>('/api/v1/auth/me')
-    hasPasskey.value = !!me?.has_passkey
+    if (state.value.scope === 'admin') {
+      const { request } = useAdminApi()
+      const result = await request<{ has_passkey?: boolean }>('/api/v1/admin/auth/passkey/has')
+      hasPasskey.value = !!result?.has_passkey
+    } else {
+      const me = await api<{ has_passkey?: boolean }>('/api/v1/auth/me')
+      hasPasskey.value = !!me?.has_passkey
+    }
   } catch { /* 读不到就只显示密码确认 */ }
 })
 
@@ -33,8 +40,9 @@ async function confirmWithPasskey() {
   busy.value = true
   error.value = ''
   try {
-    const data = await passkey.stepUp()
-    succeed('user', data.token, data.expires_in)
+    const scope = state.value.scope
+    const data = scope === 'admin' ? await adminPasskey.stepUp() : await passkey.stepUp()
+    succeed(scope, data.token, data.expires_in)
   } catch (cause) {
     error.value = cause instanceof Error ? cause.message : '通行密钥验证失败'
   } finally {
@@ -119,7 +127,7 @@ async function submit() {
       <div class="dialog-actions">
         <button type="button" class="btn" @click="cancel">取消</button>
         <button
-          v-if="hasPasskey && state.scope === 'user'" type="button" class="btn"
+          v-if="hasPasskey" type="button" class="btn"
           :disabled="busy" @click="confirmWithPasskey"
         >用通行密钥确认</button>
         <button type="submit" class="btn primary" :disabled="busy">

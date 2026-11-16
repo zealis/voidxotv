@@ -11,6 +11,57 @@ const needTotp = ref(false)
 const pending = ref(false)
 const error = ref('')
 
+// 后台账号也记 30 天：期内回来只需通行密钥；可切换账号走密码登录。
+const REMEMBER_KEY = 'yj_admin_passkey_account'
+const REMEMBER_DAYS = 30
+const adminPasskey = useAdminPasskey()
+const remembered = ref('')
+const showPassword = ref(true)
+const passkeyBusy = ref(false)
+
+function readRemembered(): string {
+  if (!import.meta.client) return ''
+  try {
+    const raw = JSON.parse(localStorage.getItem(REMEMBER_KEY) || 'null') as { email: string; at: number } | null
+    if (!raw?.email || Date.now() - raw.at > REMEMBER_DAYS * 24 * 60 * 60 * 1000) {
+      localStorage.removeItem(REMEMBER_KEY)
+      return ''
+    }
+    return raw.email
+  } catch { return '' }
+}
+
+function remember(emailValue: string) {
+  if (!import.meta.client || !emailValue) return
+  localStorage.setItem(REMEMBER_KEY, JSON.stringify({ email: emailValue, at: Date.now() }))
+}
+
+onMounted(() => {
+  remembered.value = readRemembered()
+  showPassword.value = !remembered.value
+})
+
+function switchAccount() {
+  if (import.meta.client) localStorage.removeItem(REMEMBER_KEY)
+  remembered.value = ''
+  showPassword.value = true
+  error.value = ''
+}
+
+async function loginWithPasskey() {
+  if (passkeyBusy.value) return
+  passkeyBusy.value = true
+  error.value = ''
+  try {
+    await adminPasskey.login()
+    emit('success')
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : '通行密钥验证失败'
+  } finally {
+    passkeyBusy.value = false
+  }
+}
+
 async function submit() {
   if (pending.value) return
   error.value = ''
@@ -21,6 +72,7 @@ async function submit() {
   pending.value = true
   try {
     await login(email.value.trim(), password.value, totpCode.value.trim() || undefined)
+    remember(email.value.trim())
     password.value = ''
     totpCode.value = ''
     needTotp.value = false
@@ -50,7 +102,15 @@ async function submit() {
 
       <ElAlert v-if="error" :title="error" type="error" :closable="false" show-icon />
 
-      <ElForm label-position="top" @submit.prevent="submit">
+      <div v-if="remembered && !showPassword && adminPasskey.supported" class="passkey-entry">
+        <p class="passkey-who">继续使用 {{ remembered }}</p>
+        <ElButton type="primary" class="submit" :loading="passkeyBusy" @click="loginWithPasskey">
+          使用通行密钥登录
+        </ElButton>
+        <ElButton link @click="switchAccount">切换账号</ElButton>
+      </div>
+
+      <ElForm v-if="!remembered || showPassword" label-position="top" @submit.prevent="submit">
         <ElFormItem label="管理员邮箱">
           <ElInput
             v-model="email" type="email" placeholder="如 ops@nightstreet.cn"
@@ -113,6 +173,8 @@ async function submit() {
 .brand strong { display: block; font-size: 16px; }
 .brand p { margin: 4px 0 0; font-size: 12px; color: #a1a1aa; }
 .submit { width: 100%; }
+.passkey-entry { display: grid; gap: 12px; }
+.passkey-who { margin: 0; font-size: 13px; color: #d4d4d8; text-align: center; }
 .hint { margin: 0; font-size: 12px; line-height: 1.6; color: #8b8b93; }
 .hint code { color: #d4d4d8; }
 </style>

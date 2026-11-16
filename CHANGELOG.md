@@ -39,6 +39,31 @@
 
 <!-- 下次改动写在这里；发布时由 bump-version.mjs 提升为正式版本条目。 -->
 
+## [0.38.0] - 2026-11-16
+
+### 新增
+
+- **后台账号也支持通行密钥**：与前台 `user_passkeys` 完全隔离的
+  `migrations/000029_admin_passkeys`（`admin_id`、凭证 ID、凭证 JSON、名称）。
+  - `internal/modules/admin/passkey.go`：后台可发现凭证注册 / 登录，
+    step-up 也能用通行密钥代替密码（启用 TOTP 时不再重复要动态码）；
+    `NewPasskeyWebAuthn` 从 auth 包导出，前后台共用 RPID / Origin 规则。
+  - `AdminSettings` 的「安全与参数」增加通行密钥区块（添加 / 列表 / 删除，
+    删除需要 step-up）；`AdminLogin` 与前台一样记 30 天，期内可一键
+    通行密钥登录或「切换账号」。
+  - `StepUpDialog` 按 scope 查 `/auth/me` 或 `/admin/auth/passkey/has`
+    决定是否显示「用通行密钥确认」。
+  - `.tools/headless-test/m103-admin-passkey.js`：虚拟验证器 8 项全过
+    （后台注册、30 天免密登录、step-up 删除）。
+
+### 修复
+
+- **前台点通行密钥只显示「操作未完成，请稍后再试」**：本地开发页面是
+  `http://127.0.0.1:3000`，而 WebAuthn 的 RPID 不支持 IP（服务端映射成
+  `localhost`），浏览器验证必定失败且错误被兜底成一句人话。
+  现在 `usePasskey` 检测到本地 IP 源会直接跳到同端口的 `localhost`，
+  并把 `NotAllowedError / SecurityError / NotSupportedError` 翻成可操作的中文提示。
+
 ## [0.37.0] - 2026-11-16
 
 ### 新增

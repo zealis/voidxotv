@@ -28,9 +28,10 @@ const (
 	ceremonyStepUp   = "stepup"
 )
 
-// newPasskeyWebAuthn 用站点公开地址推导 RPID / Origin：
+// NewPasskeyWebAuthn 用站点公开地址推导 RPID / Origin：
 // dev 是 127.0.0.1:3000，生产是正式域名，不需要额外配置项。
-func newPasskeyWebAuthn(cfg config.Config) (*webauthn.WebAuthn, error) {
+// NewPasskeyWebAuthn 构造 WebAuthn 依赖；后台账号复用同一套 RPID / Origin 规则。
+func NewPasskeyWebAuthn(cfg config.Config) (*webauthn.WebAuthn, error) {
 	parsed, err := url.Parse(cfg.SiteURL)
 	if err != nil || parsed.Hostname() == "" {
 		return nil, fmt.Errorf("passkey: invalid site url %q", cfg.SiteURL)

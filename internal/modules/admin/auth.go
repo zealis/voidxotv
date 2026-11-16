@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/go-webauthn/webauthn/webauthn"
 	goredis "github.com/redis/go-redis/v9"
 	"github.com/yejie/voidxotv/internal/modules/auth"
 	"github.com/yejie/voidxotv/internal/platform/config"
@@ -310,6 +311,8 @@ type Handler struct {
 	aggregator Aggregator
 	// avatarSetter 由组装层注入（复用 settings 的随机头像写入逻辑）。
 	avatarSetter AvatarSetter
+	// passkey 为 nil 时后台通行密钥接口返回 503，密码 / TOTP 登录不受影响。
+	passkey *webauthn.WebAuthn
 }
 
 // AvatarSetter 给指定用户设置一张随机头像；返回签名地址。
@@ -320,9 +323,13 @@ func (h *Handler) SetAvatarSetter(fn AvatarSetter) { h.avatarSetter = fn }
 
 func NewHandler(repo *Repository, sessions *SessionStore, cfg config.Config, log *slog.Logger,
 	store StoreResolver, aggregator Aggregator) *Handler {
+	wa, err := auth.NewPasskeyWebAuthn(cfg)
+	if err != nil {
+		log.Warn("admin passkey disabled", "error", err)
+	}
 	return &Handler{
 		repo: repo, sessions: sessions, cfg: cfg, log: log,
-		store: store, aggregator: aggregator,
+		store: store, aggregator: aggregator, passkey: wa,
 	}
 }
 
@@ -449,4 +456,21 @@ func (h *Handler) audit(r *http.Request, action, objectType string, objectID any
 // verifyLoginPassword reuses the Argon2id verifier from the account module.
 func verifyLoginPassword(hash, password string) (bool, error) {
 	return auth.VerifyPassword(hash, password)
+}
+
+const (
+	adminPasskeyCeremonyPrefix = "yejie:admin:passkey:"
+	adminPasskeyCeremonyTTL    = 5 * time.Minute
+)
+
+// SavePasskeyCeremony 暂存后台 WebAuthn 的 challenge，一个挑战只能用一次。
+func (s *SessionStore) SavePasskeyCeremony(ctx context.Context, kind, token string, payload []byte) error {
+	return s.client.Set(ctx, adminPasskeyCeremonyPrefix+kind+":"+token, payload, adminPasskeyCeremonyTTL).Err()
+}
+
+func (s *SessionStore) TakePasskeyCeremony(ctx context.Context, kind, token string) ([]byte, error) {
+	if token == "" {
+		return nil, goredis.Nil
+	}
+	return s.client.GetDel(ctx, adminPasskeyCeremonyPrefix+kind+":"+token).Bytes()
 }

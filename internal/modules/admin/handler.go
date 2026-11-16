@@ -28,6 +28,16 @@ type StoreResolver interface {
 // RegisterRoutes mounts all后台 endpoints under /api/v1/admin/.
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/admin/auth/login", h.login)
+	// 后台通行密钥：密码 + TOTP 之外，也可用 Passkey 登录与管理自己的密钥。
+	mux.HandleFunc("POST /api/v1/admin/auth/passkey/login/begin", h.adminPasskeyLoginBegin)
+	mux.HandleFunc("POST /api/v1/admin/auth/passkey/login/finish", h.adminPasskeyLoginFinish)
+	mux.Handle("POST /api/v1/admin/auth/passkey/register/begin", h.wrapSelf(h.adminPasskeyBegin))
+	mux.Handle("POST /api/v1/admin/auth/passkey/register/finish", h.wrapSelf(h.adminPasskeyFinish))
+	mux.Handle("GET /api/v1/admin/auth/passkey/list", h.RequireAdmin(http.HandlerFunc(h.adminPasskeyList)))
+	mux.Handle("GET /api/v1/admin/auth/passkey/has", h.RequireAdmin(http.HandlerFunc(h.adminHasPasskey)))
+	mux.Handle("DELETE /api/v1/admin/auth/passkey/{id}", h.wrapSelf(h.adminPasskeyDelete))
+	mux.Handle("POST /api/v1/admin/auth/passkey/step-up/begin", h.wrapSelf(h.adminPasskeyStepUpBegin))
+	mux.Handle("POST /api/v1/admin/auth/passkey/step-up/finish", h.wrapSelf(h.adminPasskeyStepUpFinish))
 	// 后台二次验证（§11.6 应启用 TOTP）：setup 生成密钥，enable 验证后生效。
 	mux.Handle("GET /api/v1/admin/totp", h.wrap(PermSettingsRead, false, h.totpState))
 	mux.Handle("POST /api/v1/admin/totp/setup", h.wrap(PermSettingsWrite, true, h.totpSetup))

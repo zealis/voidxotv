@@ -59,7 +59,7 @@ func NewService(repo *Repository, sessions *SessionStore, limiter *LoginLimiter,
 	if err != nil {
 		dummy = "$argon2id$v=19$m=65536,t=3,p=2$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 	}
-	wa, err := newPasskeyWebAuthn(cfg)
+	wa, err := NewPasskeyWebAuthn(cfg)
 	if err != nil {
 		log.Warn("passkey disabled", "error", err)
 	}

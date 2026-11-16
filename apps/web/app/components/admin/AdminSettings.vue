@@ -50,6 +50,48 @@ const totpEnabled = ref(false)
 const totpDraft = ref<{ secret: string; otpauth_url: string } | null>(null)
 const totpCode = ref('')
 const totpBusy = ref(false)
+
+// 后台账号通行密钥（与前台用户体系隔离）。
+interface AdminPasskey {
+  id: number
+  name: string
+  created_at: string
+  last_used_at?: string
+}
+const adminPasskey = useAdminPasskey()
+const adminPasskeys = ref<AdminPasskey[]>([])
+const adminPasskeyBusy = ref(false)
+
+async function loadAdminPasskeys() {
+  try {
+    const result = await request<{ items: AdminPasskey[] }>('/api/v1/admin/auth/passkey/list')
+    adminPasskeys.value = result?.items || []
+  } catch { adminPasskeys.value = [] }
+}
+
+async function addAdminPasskey() {
+  adminPasskeyBusy.value = true
+  try {
+    const item = await adminPasskey.register()
+    adminPasskeys.value = [...adminPasskeys.value, { ...item, created_at: new Date().toISOString() }]
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : '添加通行密钥失败'
+  } finally {
+    adminPasskeyBusy.value = false
+  }
+}
+
+async function deleteAdminPasskey(id: number) {
+  adminPasskeyBusy.value = true
+  try {
+    await request(`/api/v1/admin/auth/passkey/${id}`, { method: 'DELETE', csrf: true })
+    adminPasskeys.value = adminPasskeys.value.filter((item) => item.id !== id)
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : '删除通行密钥失败'
+  } finally {
+    adminPasskeyBusy.value = false
+  }
+}
 const hotPlay = ref(1)
 const hotLike = ref(3)
 const weightsBusy = ref(false)
@@ -106,6 +148,7 @@ async function load() {
       const totp = await request<{ enabled: boolean }>('/api/v1/admin/totp')
       totpEnabled.value = totp.enabled
     } catch { /* 权限不足时保持未启用显示 */ }
+    await loadAdminPasskeys()
     if (settingsData.hot_weights) {
       hotPlay.value = settingsData.hot_weights.play_weight
       hotLike.value = settingsData.hot_weights.like_weight
@@ -367,6 +410,23 @@ function formatBytes(value: number): string {
             <ElButton size="small" :loading="weightsBusy" @click="saveWeights">保存权重</ElButton>
           </div>
           <p class="sub">下一次统计聚合后生效。</p>
+        </div>
+        <div class="hot-weights admin-passkeys">
+          <strong>通行密钥</strong>
+          <div class="weights">
+            <span class="sub">指纹 / 面容 / 设备 PIN 登录后台，也可用于二次确认</span>
+            <ElButton
+              v-if="adminPasskey.supported" size="small" :loading="adminPasskeyBusy"
+              @click="addAdminPasskey"
+            >添加通行密钥</ElButton>
+          </div>
+          <ul v-if="adminPasskeys.length" class="admin-passkey-list">
+            <li v-for="item in adminPasskeys" :key="item.id">
+              <span>{{ item.name }}</span>
+              <small>{{ item.created_at?.slice(0, 10) }}</small>
+              <ElButton size="small" :loading="adminPasskeyBusy" @click="deleteAdminPasskey(item.id)">删除</ElButton>
+            </li>
+          </ul>
         </div>
       </section>
 
@@ -681,6 +741,15 @@ dd { margin: 0; font-size: 12px; color: #e4e4e7; word-break: break-all; }
 }
 .weights :deep(.el-input-number) { width: 132px; }
 .hot-weights .sub { margin: 0; }
+.admin-passkeys { margin-top: 16px; }
+.admin-passkey-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; }
+.admin-passkey-list li {
+  display: flex; align-items: center; gap: 12px;
+  padding: 8px 10px; border-radius: 10px;
+  background: rgba(255, 255, 255, 0.04);
+  font-size: 12px; color: #f4f4f5;
+}
+.admin-passkey-list small { flex: 1; color: #8b8b93; }
 .table { --el-table-bg-color: transparent; --el-table-tr-bg-color: transparent; }
 .strong { font-size: 12px; color: #f4f4f5; }
 .sub { font-size: 11px; color: #8b8b93; }

@@ -9,6 +9,50 @@ export interface PasskeyOption {
   public_key: Record<string, any>
 }
 
+// 本地开发的站点地址是 127.0.0.1，但 WebAuthn 的 RPID 只能是域名，
+// 从 IP 页面发起的验证一定失败。跳到同一端口的 localhost 再来。
+function ensureWebAuthnOrigin() {
+  if (typeof window === 'undefined') return
+  const host = window.location.hostname
+  if (host !== '127.0.0.1' && host !== '[::1]') return
+  const target = `http://localhost:${window.location.port}${window.location.pathname}`
+  window.location.replace(target)
+  throw new Error('正在切换到 localhost，请再点一次')
+}
+
+// 浏览器抛出的 DOMException 名字对排障有用、对用户没用，换成能照着做的提示。
+function friendlyWebAuthnError(error: unknown): Error {
+  const name = (error as DOMException)?.name
+  if (name === 'NotAllowedError') return new Error('已取消验证，或这台设备没有可用的通行密钥')
+  if (name === 'SecurityError') return new Error('当前页面无法使用通行密钥，请从 localhost 打开')
+  if (name === 'NotSupportedError') return new Error('当前设备不支持通行密钥')
+  return error instanceof Error ? error : new Error('通行密钥验证失败')
+}
+
+async function createCredential(options: PasskeyOption): Promise<PublicKeyCredential> {
+  ensureWebAuthnOrigin()
+  try {
+    const creationOptions = prepareCreation({ publicKey: options.public_key })
+    const credential = await navigator.credentials.create(creationOptions) as PublicKeyCredential | null
+    if (!credential) throw new Error('未完成设备验证')
+    return credential
+  } catch (error) {
+    throw friendlyWebAuthnError(error)
+  }
+}
+
+async function requestCredential(options: PasskeyOption): Promise<PublicKeyCredential> {
+  ensureWebAuthnOrigin()
+  try {
+    const requestOptions = prepareRequest({ publicKey: options.public_key })
+    const credential = await navigator.credentials.get(requestOptions) as PublicKeyCredential | null
+    if (!credential) throw new Error('未完成设备验证')
+    return credential
+  } catch (error) {
+    throw friendlyWebAuthnError(error)
+  }
+}
+
 export function usePasskey() {
   const { api } = useApi()
 
@@ -17,12 +61,11 @@ export function usePasskey() {
     const options = await api<PasskeyOption>('/api/v1/auth/passkey/register/begin', {
       method: 'POST',
     })
-    const credential = await navigator.credentials.create(prepareCreation({ publicKey: options.public_key }))
-    if (!credential) throw new Error('未完成设备验证')
+    const credential = await createCredential(options)
     const result = await api<{ passkey: { id: number; name: string } }>(
       '/api/v1/auth/passkey/register/finish', {
         method: 'POST',
-        body: { token: options.challenge_token, response: serializeCredential(credential as PublicKeyCredential) },
+        body: { token: options.challenge_token, response: serializeCredential(credential) },
       })
     return result.passkey
   }
@@ -32,11 +75,10 @@ export function usePasskey() {
     const options = await api<PasskeyOption>('/api/v1/auth/passkey/login/begin', {
       method: 'POST', csrf: false,
     })
-    const credential = await navigator.credentials.get(prepareRequest({ publicKey: options.public_key }))
-    if (!credential) throw new Error('未完成设备验证')
+    const credential = await requestCredential(options)
     return await api('/api/v1/auth/passkey/login/finish', {
       method: 'POST', csrf: false,
-      body: { token: options.challenge_token, response: serializeCredential(credential as PublicKeyCredential) },
+      body: { token: options.challenge_token, response: serializeCredential(credential) },
     })
   }
 
@@ -45,11 +87,55 @@ export function usePasskey() {
     const options = await api<PasskeyOption>('/api/v1/auth/passkey/step-up/begin', {
       method: 'POST',
     })
-    const credential = await navigator.credentials.get(prepareRequest({ publicKey: options.public_key }))
-    if (!credential) throw new Error('未完成设备验证')
+    const credential = await requestCredential(options)
     return await api('/api/v1/auth/passkey/step-up/finish', {
       method: 'POST',
-      body: { token: options.challenge_token, response: serializeCredential(credential as PublicKeyCredential) },
+      body: { token: options.challenge_token, response: serializeCredential(credential) },
+    })
+  }
+
+  return { supported: passkeySupported(), register, login, stepUp }
+}
+
+// 后台账号：同样的浏览器流程，接口与 CSRF 走 useAdminApi 的独立会话。
+export function useAdminPasskey() {
+  const { request } = useAdminApi()
+
+  async function register(): Promise<{ id: number; name: string }> {
+    if (!passkeySupported()) throw new Error('当前浏览器不支持通行密钥')
+    const options = await request<PasskeyOption>('/api/v1/admin/auth/passkey/register/begin', {
+      method: 'POST', csrf: true,
+    })
+    const credential = await createCredential(options)
+    const result = await request<{ passkey: { id: number; name: string } }>(
+      '/api/v1/admin/auth/passkey/register/finish', {
+        method: 'POST', csrf: true,
+        body: { token: options.challenge_token, response: serializeCredential(credential) },
+      })
+    return result.passkey
+  }
+
+  async function login(): Promise<void> {
+    if (!passkeySupported()) throw new Error('当前浏览器不支持通行密钥')
+    const options = await request<PasskeyOption>('/api/v1/admin/auth/passkey/login/begin', {
+      method: 'POST',
+    })
+    const credential = await requestCredential(options)
+    await request('/api/v1/admin/auth/passkey/login/finish', {
+      method: 'POST',
+      body: { token: options.challenge_token, response: serializeCredential(credential) },
+    })
+  }
+
+  async function stepUp(): Promise<{ token: string; expires_in: number }> {
+    if (!passkeySupported()) throw new Error('当前浏览器不支持通行密钥')
+    const options = await request<PasskeyOption>('/api/v1/admin/auth/passkey/step-up/begin', {
+      method: 'POST', csrf: true,
+    })
+    const credential = await requestCredential(options)
+    return await request('/api/v1/admin/auth/passkey/step-up/finish', {
+      method: 'POST', csrf: true,
+      body: { token: options.challenge_token, response: serializeCredential(credential) },
     })
   }
 
