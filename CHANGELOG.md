@@ -39,6 +39,19 @@
 
 <!-- 下次改动写在这里；发布时由 bump-version.mjs 提升为正式版本条目。 -->
 
+## [0.35.1] - 2026-11-16
+
+### 修复
+
+- **在线直链视频已审核通过，「我」页作品卡仍显示「处理中」**：`attachMediaStatus`
+  原来把所有 video 都拿去查 `artifact_manifests`，查不到就置 `processing`；
+  而 `external_direct` 的视频不落本站存储、根本不进转码管线，记录永远是空的，
+  于是徽标永远卡在「处理中」。
+  现在 `origin` 以 `external_` 开头的作品直接置 `ready`，不参与批量转码查询；
+  普通上传视频仍按真实转码状态显示（无记录仍是「处理中」）。
+  - `.tools/headless-test/m99-direct-media-status.js`：13 项全过（API 返回
+    `media_status=ready`、我页卡片显示「已通过」、普通上传视频仍显示「处理中」）。
+
 ## [0.35.0] - 2026-11-15
 
 ### 新增

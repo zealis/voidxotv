@@ -235,10 +235,19 @@ func (h *Handler) mine(w http.ResponseWriter, r *http.Request) {
 // 一次批量查询；失败时留空，前端按无徽标呈现，不影响列表。
 func (h *Handler) attachMediaStatus(ctx context.Context, items []Content) {
 	ids := make([]int64, 0, len(items))
-	for _, item := range items {
-		if item.Type == "video" {
-			ids = append(ids, item.ID)
+	for i := range items {
+		if items[i].Type != "video" {
+			continue
 		}
+		// 在线直链视频（external_direct / external_imported）根本不进转码管线，
+		// 没有 artifact_manifests 是正常的。旧逻辑把「查不到转码记录」一律当
+		// processing，导致已审核通过的直链作品在「我」页永远显示「处理中」。
+		// 直链即播，状态直接置 ready。
+		if strings.HasPrefix(items[i].Origin, "external_") {
+			items[i].MediaStatus = "ready"
+			continue
+		}
+		ids = append(ids, items[i].ID)
 	}
 	if len(ids) == 0 {
 		return
@@ -249,7 +258,7 @@ func (h *Handler) attachMediaStatus(ctx context.Context, items []Content) {
 		return
 	}
 	for i := range items {
-		if items[i].Type != "video" {
+		if items[i].Type != "video" || strings.HasPrefix(items[i].Origin, "external_") {
 			continue
 		}
 		// 无转码记录 = 原始上传尚未就绪，也算处理中。
