@@ -66,12 +66,13 @@ func (h *Handler) RequireStepUp(w http.ResponseWriter, r *http.Request) bool {
 	if ok && h.svc.CheckStepUp(r.Context(), principal.UserID, r.Header.Get(stepUpHeader)) {
 		return true
 	}
-	httpserver.Error(w, http.StatusForbidden, "step_up_required", "请重新输入密码确认",
+	httpserver.Error(w, http.StatusForbidden, "step_up_required", "请确认是你本人操作",
 		httpserver.RequestIDFromContext(r.Context()))
 	return false
 }
 
-// stepUp 校验密码并发放令牌。失败只说明「密码不正确」，不区分账号是否存在。
+// stepUp 发放确认令牌，二选一验证：开了两步验证就只认动态码，没开就只认密码。
+// 两者不叠加——动态码本身就是第二因子，再要密码只是多一步输入，安全性没有提升。
 func (h *Handler) stepUp(w http.ResponseWriter, r *http.Request) {
 	principal, ok := PrincipalFromContext(r.Context())
 	if !ok {
@@ -81,23 +82,10 @@ func (h *Handler) stepUp(w http.ResponseWriter, r *http.Request) {
 	}
 	var request struct {
 		Password string `json:"password"`
-		// 开启了 TOTP 的账号必须再输入动态码：只凭密码换 step-up 等于绕过第二因子。
 		TOTPCode string `json:"totp_code"`
 	}
 	if err := httpserver.DecodeJSON(r, &request); err != nil {
 		httpserver.Error(w, http.StatusBadRequest, "invalid_json", "请求体不合法",
-			httpserver.RequestIDFromContext(r.Context()))
-		return
-	}
-	matched, err := h.svc.VerifyPassword(r.Context(), principal.UserID, request.Password)
-	if err != nil {
-		h.log.Error("step-up verify failed", "error", err)
-		httpserver.Error(w, http.StatusInternalServerError, "internal_error", "操作失败",
-			httpserver.RequestIDFromContext(r.Context()))
-		return
-	}
-	if !matched {
-		httpserver.Error(w, http.StatusUnauthorized, "invalid_credentials", "密码不正确",
 			httpserver.RequestIDFromContext(r.Context()))
 		return
 	}
@@ -110,8 +98,26 @@ func (h *Handler) stepUp(w http.ResponseWriter, r *http.Request) {
 	}
 	if secret != "" {
 		code := strings.TrimSpace(request.TOTPCode)
-		if !totp.Validate(secret, code, time.Now()) {
+		if code == "" {
 			httpserver.Error(w, http.StatusUnauthorized, "totp_required", "请输入动态验证码",
+				httpserver.RequestIDFromContext(r.Context()))
+			return
+		}
+		if !totp.Validate(secret, code, time.Now()) {
+			httpserver.Error(w, http.StatusUnauthorized, "invalid_totp", "动态验证码不正确",
+				httpserver.RequestIDFromContext(r.Context()))
+			return
+		}
+	} else {
+		matched, err := h.svc.VerifyPassword(r.Context(), principal.UserID, request.Password)
+		if err != nil {
+			h.log.Error("step-up verify failed", "error", err)
+			httpserver.Error(w, http.StatusInternalServerError, "internal_error", "操作失败",
+				httpserver.RequestIDFromContext(r.Context()))
+			return
+		}
+		if !matched {
+			httpserver.Error(w, http.StatusUnauthorized, "invalid_credentials", "密码不正确",
 				httpserver.RequestIDFromContext(r.Context()))
 			return
 		}

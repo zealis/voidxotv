@@ -39,6 +39,23 @@
 
 <!-- 下次改动写在这里；发布时由 bump-version.mjs 提升为正式版本条目。 -->
 
+## [0.39.4] - 2026-11-16
+
+### 改进
+
+- **敏感操作的二次确认改成二选一**：开了两步验证（TOTP）的账号只输入 6 位动态码，
+  没开的才输入登录密码，不再要求「密码 + 动态码」两个都填。
+  - `POST /api/v1/auth/step-up` 与 `POST /api/v1/admin/auth/step-up`：先看账号有没有
+    TOTP 密钥，有就只校验 `totp_code`（缺码 `totp_required`、错码 `invalid_totp`），
+    没有再校验 `password`（错码 `invalid_credentials`）；`password` 字段保留，
+    老调用方传了也不会被要求。
+  - `StepUpDialog` 按 `/auth/me` 的 `has_totp` 只渲染一个输入框（动态码或密码），
+    身份信息返回前不渲染，避免先显示密码框再跳成验证码；「用通行密钥确认」仍可作为替代。
+  - 闸门提示文案由「请重新输入密码确认」改为「请确认是你本人操作」，与实际要求无关。
+  - 回归更新：`m105-passkey-stepup.js` 10 项（未开 2FA 只认密码、开 2FA 只认动态码、
+    错码 `invalid_totp`）、`m90-stepup.js` 15 项（后台 UI 只剩动态码输入框）、
+    `m101-user-totp.js` 26 项（关闭 2FA 用动态码换令牌）、`m103-admin-passkey.js` 9 项全过。
+
 ## [0.39.3] - 2026-11-16
 
 ### 安全维护

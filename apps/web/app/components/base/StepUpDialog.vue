@@ -8,6 +8,8 @@ const { api } = useApi()
 const password = ref('')
 const totp = ref('')
 const needTotp = ref(false)
+// 身份信息（有没有开两步验证）回来之前不渲染输入框，避免先显示密码框再跳成验证码。
+const identityReady = ref(false)
 const busy = ref(false)
 const error = ref('')
 const hasPasskey = ref(false)
@@ -19,10 +21,12 @@ watch(() => state.value.open, async (open) => {
   password.value = ''
   totp.value = ''
   needTotp.value = false
+  identityReady.value = false
   error.value = ''
   hasPasskey.value = false
-  if (!passkey.supported) return
   try {
+    // 浏览器不支持通行密钥时只需按 TOTP / 密码确认。
+    if (!passkey.supported) return
     // 通行密钥可以代替重新输密码，只有确实绑定过才给这个入口。
     if (state.value.scope === 'admin') {
       const { request } = useAdminApi()
@@ -35,10 +39,12 @@ watch(() => state.value.open, async (open) => {
     } else {
       const me = await api<{ has_passkey?: boolean; has_totp?: boolean }>('/api/v1/auth/me')
       hasPasskey.value = !!me?.has_passkey
-      // 开启了两步验证的账号，step-up 只输密码等于绕过第二因子。
+      // 开了两步验证就只验动态验证码，没开才验密码。
       needTotp.value = !!me?.has_totp
     }
-  } catch { /* 读不到就只显示密码确认 */ }
+  } catch { /* 读不到就按密码确认处理 */ } finally {
+    identityReady.value = true
+  }
 })
 
 async function confirmWithPasskey() {
@@ -70,28 +76,34 @@ function messageOf(cause: unknown): string {
 
 async function submit() {
   if (busy.value) return
-  if (!password.value) {
+  // 二选一：开了两步验证填动态码，没开填密码，不要求两个都填。
+  if (needTotp.value) {
+    if (!totp.value.trim()) {
+      error.value = '请输入动态验证码'
+      return
+    }
+  } else if (!password.value) {
     error.value = '请输入登录密码'
     return
   }
   busy.value = true
   error.value = ''
   const scope = state.value.scope
+  const body = needTotp.value
+    ? { totp_code: totp.value.trim() }
+    : { password: password.value }
   try {
     if (scope === 'admin') {
       const { request } = useAdminApi()
       const data = await request<{ token: string; expires_in: number }>(
         '/api/v1/admin/auth/step-up',
-        {
-          method: 'POST', csrf: true,
-          body: { password: password.value, totp_code: totp.value || undefined },
-        },
+        { method: 'POST', csrf: true, body },
       )
       succeed(scope, data.token, data.expires_in)
     } else {
       const data = await api<{ token: string; expires_in: number }>(
         '/api/v1/auth/step-up',
-        { method: 'POST', body: { password: password.value, totp_code: totp.value.trim() || undefined } },
+        { method: 'POST', body },
       )
       succeed(scope, data.token, data.expires_in)
     }
@@ -112,21 +124,23 @@ async function submit() {
     <p class="tip">{{ state.reason }}</p>
 
     <form @submit.prevent="submit">
-      <label class="field">
-        <span>登录密码</span>
-        <input
-          v-model="password" type="password" autocomplete="current-password"
-          placeholder="请输入当前登录密码"
-        />
-      </label>
-
-      <label v-if="needTotp" class="field">
-        <span>动态验证码</span>
-        <input
-          v-model="totp" maxlength="6" inputmode="numeric"
-          autocomplete="one-time-code" placeholder="6 位验证码"
-        />
-      </label>
+      <!-- 只显示一种：开了两步验证验动态码，没开验密码。 -->
+      <template v-if="identityReady">
+        <label v-if="needTotp" class="field">
+          <span>动态验证码</span>
+          <input
+            v-model="totp" maxlength="6" inputmode="numeric"
+            autocomplete="one-time-code" placeholder="6 位验证码"
+          />
+        </label>
+        <label v-else class="field">
+          <span>登录密码</span>
+          <input
+            v-model="password" type="password" autocomplete="current-password"
+            placeholder="请输入当前登录密码"
+          />
+        </label>
+      </template>
 
       <p v-if="error" class="err" role="alert">{{ error }}</p>
 

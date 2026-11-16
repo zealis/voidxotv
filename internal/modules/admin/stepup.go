@@ -12,7 +12,7 @@ import (
 )
 
 // 后台敏感操作（处置 / 下架 / 封禁 / 合并 / 停用 / 重置密码 / 重算榜单）的
-// 二次确认：重新输入后台密码，启用了 TOTP 的账号还要动态验证码；
+// 二次确认：启用了 TOTP 的账号只验动态验证码，没启用才验后台密码；二选一即可，
 // 通过后发 5 分钟令牌，避免连续处置时反复输入。
 const (
 	stepUpTTL    = 5 * time.Minute
@@ -62,7 +62,7 @@ func (h *Handler) requireStepUp(w http.ResponseWriter, r *http.Request) bool {
 	if ok && h.checkStepUp(r.Context(), principal.AdminID, r.Header.Get(stepUpHeader)) {
 		return true
 	}
-	httpserver.Error(w, http.StatusForbidden, "step_up_required", "请重新输入密码确认",
+	httpserver.Error(w, http.StatusForbidden, "step_up_required", "请确认是你本人操作",
 		httpserver.RequestIDFromContext(r.Context()))
 	return false
 }
@@ -82,12 +82,7 @@ func (h *Handler) stepUp(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, err)
 		return
 	}
-	matched, err := verifyLoginPassword(creds.PasswordHash, request.Password)
-	if err != nil || !matched {
-		httpserver.Error(w, http.StatusUnauthorized, "invalid_credentials", "密码不正确",
-			httpserver.RequestIDFromContext(r.Context()))
-		return
-	}
+	// 二选一：有 TOTP 只验动态码（第二因子已经足够），没有才回落验密码。
 	if creds.TOTPSecret != "" {
 		code := strings.TrimSpace(request.TOTPCode)
 		if code == "" {
@@ -97,6 +92,13 @@ func (h *Handler) stepUp(w http.ResponseWriter, r *http.Request) {
 		}
 		if !totp.Validate(creds.TOTPSecret, code, time.Now()) {
 			httpserver.Error(w, http.StatusUnauthorized, "invalid_totp", "动态验证码不正确",
+				httpserver.RequestIDFromContext(r.Context()))
+			return
+		}
+	} else {
+		matched, err := verifyLoginPassword(creds.PasswordHash, request.Password)
+		if err != nil || !matched {
+			httpserver.Error(w, http.StatusUnauthorized, "invalid_credentials", "密码不正确",
 				httpserver.RequestIDFromContext(r.Context()))
 			return
 		}
