@@ -38,7 +38,7 @@ const writable = computed(() => can('users:sanction'))
     <ElButton
       v-if="props.row.has_totp" size="small" plain type="warning"
       @click="emit('resetTotp', props.row)"
-    >重置二次验证</ElButton>
+    >重置2FA</ElButton>
   </div>
   <span v-else class="sub">只读角色</span>
 </template>

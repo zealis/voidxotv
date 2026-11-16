@@ -55,7 +55,7 @@ async function resetTOTP() {
     await request(`/api/v1/admin/users/${totpDialog.user.id}/totp/reset`, {
       method: 'POST', body: {}, csrf: true,
     })
-    ElMessage.success(`已重置 @${totpDialog.user.handle} 的两步验证`)
+    ElMessage.success(`已重置 @${totpDialog.user.handle} 的 2FA`)
     totpDialog.open = false
     await load()
   } catch (cause) {
@@ -267,7 +267,7 @@ const statusMeta: Record<string, { text: string; tone: Tone }> = {
 
     <ElDialog
       v-model="totpDialog.open"
-      :title="`重置 @${totpDialog.user?.handle || ''} 的两步验证`"
+      :title="`重置 @${totpDialog.user?.handle || ''} 的 2FA`"
       width="420px"
     >
       <p class="dialog-tip">
