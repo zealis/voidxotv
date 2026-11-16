@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/yejie/voidxotv/internal/modules/auth"
 	"github.com/yejie/voidxotv/internal/platform/avatar"
@@ -56,6 +57,11 @@ type randomAvatarRequest struct {
 }
 
 func (h *Handler) randomAvatar(w http.ResponseWriter, r *http.Request) {
+	if principal, ok := auth.PrincipalFromContext(r.Context()); ok {
+		if !h.rate.Guard(w, r, "avatar", "头像更换", principal.UserID, 10, 10*time.Minute) {
+			return
+		}
+	}
 	var request randomAvatarRequest
 	if err := httpserver.DecodeJSON(r, &request); err != nil {
 		h.fail(w, r, err)

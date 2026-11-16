@@ -15,6 +15,7 @@ import (
 	"github.com/yejie/voidxotv/internal/modules/spam"
 	"github.com/yejie/voidxotv/internal/platform/httpserver"
 	"github.com/yejie/voidxotv/internal/platform/objectstore"
+	"github.com/yejie/voidxotv/internal/platform/ratelimit"
 )
 
 // Handler exposes content endpoints; write operations require both auth and CSRF.
@@ -25,11 +26,16 @@ type Handler struct {
 	// 图集上传需要对象存储；S3 在 cmd/api 里是可选启动的，由 SetImageStore 注入。
 	imageStore  *objectstore.Store
 	imageBucket string
+	// rate 是写接口限流（上传 / 图集图片 / 封面），未注入时不限制。
+	rate *ratelimit.Limiter
 }
 
 func NewHandler(svc *Service, authHandler *auth.Handler, log *slog.Logger) *Handler {
 	return &Handler{svc: svc, auth: authHandler, log: log}
 }
+
+// SetRateLimiter 注入写接口限流器（上传类动作最容易刷）。
+func (h *Handler) SetRateLimiter(limiter *ratelimit.Limiter) { h.rate = limiter }
 
 func (h *Handler) guarded(next http.HandlerFunc) http.Handler {
 	return h.auth.RequireAuth(h.auth.RequireCSRF(next))
@@ -92,6 +98,12 @@ type createRequest struct {
 }
 
 func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
+	// 上传是重操作：10 分钟 8 次足够正常使用，挡住批量灌内容。
+	if principal, ok := auth.PrincipalFromContext(r.Context()); ok {
+		if !h.rate.Guard(w, r, "upload", "上传", principal.UserID, 8, 10*time.Minute) {
+			return
+		}
+	}
 	var request createRequest
 	if err := httpserver.DecodeJSON(r, &request); err != nil {
 		h.writeError(w, r, err)

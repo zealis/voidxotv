@@ -174,6 +174,12 @@ func respondItems(w http.ResponseWriter, items []GalleryItem) {
 
 // POST /api/v1/contents/{id}/images —— multipart/form-data，字段名 image。
 func (h *Handler) uploadImage(w http.ResponseWriter, r *http.Request) {
+	// 一次发布通常上传几张：10 分钟 40 张，正常使用不会碰到。
+	if principal, ok := auth.PrincipalFromContext(r.Context()); ok {
+		if !h.rate.Guard(w, r, "image_upload", "上传", principal.UserID, 40, 10*time.Minute) {
+			return
+		}
+	}
 	if h.imageStore == nil {
 		h.writeError(w, r, ErrStorageDown)
 		return

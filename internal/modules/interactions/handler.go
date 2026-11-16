@@ -29,6 +29,7 @@ import (
 	"github.com/yejie/voidxotv/internal/platform/httpx"
 	"github.com/yejie/voidxotv/internal/platform/nightid"
 	"github.com/yejie/voidxotv/internal/platform/objectstore"
+	"github.com/yejie/voidxotv/internal/platform/ratelimit"
 )
 
 type Handler struct {
@@ -39,10 +40,15 @@ type Handler struct {
 	log      *slog.Logger
 	// store 用于个人库卡片的封面地址；未注入时卡片回退到类型占位。
 	store *objectstore.Store
+	// rate 是写接口限流（评论 / 点赞 / 收藏 / 举报），未注入时不限制。
+	rate *ratelimit.Limiter
 }
 
 // SetImageStore 注入对象存储（与 feed 的封面/图集同口径）。
 func (h *Handler) SetImageStore(store *objectstore.Store) { h.store = store }
+
+// SetRateLimiter 注入写接口限流器。
+func (h *Handler) SetRateLimiter(limiter *ratelimit.Limiter) { h.rate = limiter }
 
 func NewHandler(db *pgxpool.Pool, counters *stats.Counters, authHandler *auth.Handler,
 	reports *admin.Repository, log *slog.Logger) *Handler {
@@ -172,6 +178,14 @@ func (h *Handler) setReaction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	principal, _ := auth.PrincipalFromContext(r.Context())
+	// 点赞 / 收藏 1 分钟 20 次：连点是开关切换，正常人不会点到这个数。
+	scope, label := "like", "点赞"
+	if request.Kind == "favorite" {
+		scope, label = "favorite", "收藏"
+	}
+	if !h.rate.Guard(w, r, scope, label, principal.UserID, 20, time.Minute) {
+		return
+	}
 	// 只有真正插入（而不是重复点赞）才提醒作者：开关式接口反复调用不该刷通知。
 	var inserted bool
 	if request.Value {
@@ -454,6 +468,9 @@ func (h *Handler) toggleCommentLike(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	principal, _ := auth.PrincipalFromContext(r.Context())
+	if !h.rate.Guard(w, r, "comment_like", "点赞", principal.UserID, 20, time.Minute) {
+		return
+	}
 	var visible bool
 	if err := h.db.QueryRow(r.Context(),
 		`SELECT EXISTS (SELECT 1 FROM comments WHERE id = $1 AND status = 'visible')`,
@@ -532,6 +549,12 @@ func commentLength(body string) int {
 }
 
 func (h *Handler) addComment(w http.ResponseWriter, r *http.Request) {
+	// 评论 1 分钟 8 条：正常回复够用，刷屏灌水会被挡住。
+	if principal, ok := auth.PrincipalFromContext(r.Context()); ok {
+		if !h.rate.Guard(w, r, "comment", "评论", principal.UserID, 8, time.Minute) {
+			return
+		}
+	}
 	id, err := contentID(r)
 	if err != nil {
 		h.fail(w, r, err)
@@ -717,6 +740,12 @@ func excerpt(body string, max int) string {
 // ── 用户举报（§9.5，24 小时并单）─────────────────────────────────
 
 func (h *Handler) submitReport(w http.ResponseWriter, r *http.Request) {
+	// 举报是低频动作：1 小时 10 次已经很多了。
+	if principal, ok := auth.PrincipalFromContext(r.Context()); ok {
+		if !h.rate.Guard(w, r, "report", "举报", principal.UserID, 10, time.Hour) {
+			return
+		}
+	}
 	var request struct {
 		ObjectType string `json:"object_type"`
 		ObjectID   int64  `json:"object_id"`

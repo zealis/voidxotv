@@ -17,6 +17,7 @@ import (
 	"github.com/yejie/voidxotv/internal/modules/playback"
 	"github.com/yejie/voidxotv/internal/platform/httpserver"
 	"github.com/yejie/voidxotv/internal/platform/objectstore"
+	"github.com/yejie/voidxotv/internal/platform/ratelimit"
 )
 
 type Handler struct {
@@ -30,7 +31,12 @@ type Handler struct {
 	ranking       string
 	candidateDays int
 	log           *slog.Logger
+	// rate 是写接口限流（关注），未注入时不限制。
+	rate *ratelimit.Limiter
 }
+
+// SetRateLimiter 注入写接口限流器。
+func (h *Handler) SetRateLimiter(limiter *ratelimit.Limiter) { h.rate = limiter }
 
 func NewHandler(repo *Repository, playbackHandler *playback.Handler, store *objectstore.Store,
 	contentService *content.Service, authHandler *auth.Handler, publicRead bool,
@@ -500,6 +506,10 @@ func (h *Handler) followState(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) setFollow(w http.ResponseWriter, r *http.Request) {
 	principal, _ := auth.PrincipalFromContext(r.Context())
+	// 关注 / 取关都算：1 分钟 20 次，正常浏览不会点到。
+	if !h.rate.Guard(w, r, "follow", "关注", principal.UserID, 20, time.Minute) {
+		return
+	}
 	handle := r.PathValue("handle")
 	var request struct {
 		Value bool `json:"value"`

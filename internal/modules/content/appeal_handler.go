@@ -2,6 +2,7 @@ package content
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/yejie/voidxotv/internal/modules/auth"
 	"github.com/yejie/voidxotv/internal/modules/spam"
@@ -14,6 +15,12 @@ type appealRequest struct {
 
 // appeal records the author's appeal against a reject/take-down/limit decision.
 func (h *Handler) appeal(w http.ResponseWriter, r *http.Request) {
+	// 申诉是低频动作：1 小时 5 次，防止反复提交刷审核队列。
+	if principal, ok := auth.PrincipalFromContext(r.Context()); ok {
+		if !h.rate.Guard(w, r, "appeal", "申诉", principal.UserID, 5, time.Hour) {
+			return
+		}
+	}
 	id, ok := pathID(w, r)
 	if !ok {
 		return

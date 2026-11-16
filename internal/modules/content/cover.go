@@ -43,6 +43,11 @@ func (h *Handler) registerCoverRoutes(mux *http.ServeMux) {
 }
 
 func (h *Handler) setCover(w http.ResponseWriter, r *http.Request) {
+	if principal, ok := auth.PrincipalFromContext(r.Context()); ok {
+		if !h.rate.Guard(w, r, "cover_upload", "上传", principal.UserID, 20, 10*time.Minute) {
+			return
+		}
+	}
 	if h.imageStore == nil {
 		h.writeError(w, r, ErrStorageDown)
 		return

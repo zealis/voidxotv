@@ -18,6 +18,7 @@ import (
 	"github.com/yejie/voidxotv/internal/modules/spam"
 	"github.com/yejie/voidxotv/internal/platform/httpserver"
 	"github.com/yejie/voidxotv/internal/platform/objectstore"
+	"github.com/yejie/voidxotv/internal/platform/ratelimit"
 )
 
 // 头像限制 2 MiB：这是列表密度最高的图片，原图过大没有意义。
@@ -36,6 +37,8 @@ type Handler struct {
 	store *objectstore.Store
 	// 会话存储用于改密后吊销全部会话；用 setter 注入避免构造函数扩散。
 	sessions *auth.SessionStore
+	// rate 是写接口限流（头像 / 资料），未注入时不限制。
+	rate *ratelimit.Limiter
 }
 
 func NewHandler(repo *Repository, authHandler *auth.Handler, log *slog.Logger) *Handler {
@@ -47,6 +50,9 @@ func (h *Handler) SetImageStore(store *objectstore.Store) { h.store = store }
 
 // SetSessions 注入会话存储；未注入时改密仍生效，只是不吊销其他会话（仅测试环境）。
 func (h *Handler) SetSessions(store *auth.SessionStore) { h.sessions = store }
+
+// SetRateLimiter 注入写接口限流器。
+func (h *Handler) SetRateLimiter(limiter *ratelimit.Limiter) { h.rate = limiter }
 
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/me/settings", h.auth.RequireAuth(http.HandlerFunc(h.getSettings)))
@@ -108,6 +114,11 @@ func (h *Handler) getProfile(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) patchProfile(w http.ResponseWriter, r *http.Request) {
+	if principal, ok := auth.PrincipalFromContext(r.Context()); ok {
+		if !h.rate.Guard(w, r, "profile", "资料修改", principal.UserID, 20, 10*time.Minute) {
+			return
+		}
+	}
 	var request struct {
 		DisplayName *string `json:"display_name"`
 		Bio         *string `json:"bio"`
@@ -294,6 +305,11 @@ func (h *Handler) avatarURL(ctx context.Context, key string) string {
 
 // POST /api/v1/me/avatar —— multipart/form-data，字段名 image。
 func (h *Handler) uploadAvatar(w http.ResponseWriter, r *http.Request) {
+	if principal, ok := auth.PrincipalFromContext(r.Context()); ok {
+		if !h.rate.Guard(w, r, "avatar", "头像上传", principal.UserID, 10, 10*time.Minute) {
+			return
+		}
+	}
 	if h.store == nil {
 		h.fail(w, r, ErrStorageDown)
 		return

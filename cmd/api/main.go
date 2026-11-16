@@ -38,6 +38,7 @@ import (
 	"github.com/yejie/voidxotv/internal/platform/httpx"
 	"github.com/yejie/voidxotv/internal/platform/objectstore"
 	"github.com/yejie/voidxotv/internal/platform/queue"
+	"github.com/yejie/voidxotv/internal/platform/ratelimit"
 )
 
 func main() {
@@ -81,6 +82,8 @@ func run() error {
 	authRepository := auth.NewRepository(db)
 	sessionStore := auth.NewSessionStore(cacheStore, cfg)
 	loginLimiter := auth.NewLoginLimiter(cacheStore.Client(), 10, 15*time.Minute)
+	// 写接口限流：上传 / 评论 / 点赞 / 收藏 / 弹幕 / 举报等，按「用户 + 动作」计数。
+	rateLimiter := ratelimit.New(cacheStore.Client(), log)
 	authService := auth.NewService(authRepository, sessionStore, loginLimiter, cfg, log)
 	authHandler := auth.NewHandler(authService, cfg, log)
 	// 找回密码（§11.7）：验证码 / 频控 / 图形验证码状态存 Redis。
@@ -107,6 +110,11 @@ func run() error {
 	settingsHandler := settings.NewHandler(settings.NewRepository(db), authHandler, log)
 	// 改密后吊销全部会话（§11.4）：设置页需要能触达会话存储。
 	settingsHandler.SetSessions(sessionStore)
+
+	contentHandler.SetRateLimiter(rateLimiter)
+	interactionsHandler.SetRateLimiter(rateLimiter)
+	danmakuHandler.SetRateLimiter(rateLimiter)
+	settingsHandler.SetRateLimiter(rateLimiter)
 
 	// S3 is optional at boot: the API stays available for health/auth/content even if the bucket is down.
 	var uploadHandler *upload.Handler
@@ -137,11 +145,13 @@ func run() error {
 		interactionsHandler.SetImageStore(store)
 		notifier := queue.NewNotifier(cacheStore.Client())
 		uploadHandler = upload.NewHandler(upload.NewRepository(db), store, notifier, authHandler, cfg, log)
+		uploadHandler.SetRateLimiter(rateLimiter)
 		playbackHandler = playback.NewHandler(playback.NewRepository(db), store, contentService,
 			authHandler, cfg.S3PublicRead, log)
 		feedHandler = feed.NewHandler(feed.NewRepository(db), playbackHandler, store,
 			contentService, authHandler, cfg.S3PublicRead,
 			cfg.FeedRanking, cfg.FeedCandidateDays, log)
+		feedHandler.SetRateLimiter(rateLimiter)
 		seoHandler = seo.NewHandler(seo.NewRepository(db, store, cfg.SiteURL), log)
 		// 搜索复用 feed 的条目组装，保证结果卡与沉浸流字段一致。
 		searchHandler = search.NewHandler(search.NewRepository(db), feedHandler,

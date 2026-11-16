@@ -17,6 +17,7 @@ import (
 	"github.com/yejie/voidxotv/internal/platform/httpserver"
 	"github.com/yejie/voidxotv/internal/platform/objectstore"
 	"github.com/yejie/voidxotv/internal/platform/queue"
+	"github.com/yejie/voidxotv/internal/platform/ratelimit"
 )
 
 var allowedContentTypes = map[string]bool{
@@ -31,7 +32,12 @@ type Handler struct {
 	auth     *auth.Handler
 	cfg      config.Config
 	log      *slog.Logger
+	// rate 是上传会话限流，未注入时不限制。
+	rate *ratelimit.Limiter
 }
+
+// SetRateLimiter 注入写接口限流器。
+func (h *Handler) SetRateLimiter(limiter *ratelimit.Limiter) { h.rate = limiter }
 
 func NewHandler(repo *Repository, store *objectstore.Store, notifier *queue.Notifier,
 	authHandler *auth.Handler, cfg config.Config, log *slog.Logger) *Handler {
@@ -57,6 +63,12 @@ type createRequest struct {
 }
 
 func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
+	// 每个视频开一次上传会话：10 分钟 10 次足够，挡住批量灌文件。
+	if principal, ok := auth.PrincipalFromContext(r.Context()); ok {
+		if !h.rate.Guard(w, r, "upload_session", "上传", principal.UserID, 10, 10*time.Minute) {
+			return
+		}
+	}
 	var request createRequest
 	if err := httpserver.DecodeJSON(r, &request); err != nil {
 		h.writeError(w, r, err)

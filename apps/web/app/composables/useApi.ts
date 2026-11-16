@@ -176,15 +176,19 @@ const USER_MESSAGES: Record<string, string> = {
 
 // 含中文且不带技术英文的后端文案可以直接展示；纯英文/夹带术语的一律兜底。
 const TECHNICAL_WORD = /HTTP|CSRF|token|sql|undefined|null|internal|unexpected|invalid|timeout|EOF/i
-function readable(message: string): string {
+function readableOrEmpty(message: string): string {
   return message && /[\u4e00-\u9fff]/.test(message) && !TECHNICAL_WORD.test(message)
     ? message
-    : FALLBACK_MESSAGE
+    : ''
 }
 
 export function errorMessage(error: unknown): string {
   if (error instanceof ApiError) {
-    return USER_MESSAGES[error.code] || readable(error.message)
+    // 后端给了可读中文文案就用它（例如「点赞速度太快啦，休息一会儿再使用吧」），
+    // 本地映射只是英文 / 技术文案的兜底；否则限流的提示会被通用句覆盖。
+    return readableOrEmpty(error.message) || USER_MESSAGES[error.code] || FALLBACK_MESSAGE
   }
-  return error instanceof Error ? readable(error.message) : FALLBACK_MESSAGE
+  return error instanceof Error
+    ? readableOrEmpty(error.message) || FALLBACK_MESSAGE
+    : FALLBACK_MESSAGE
 }

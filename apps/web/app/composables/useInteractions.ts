@@ -10,6 +10,9 @@ interface Entry {
 export function useInteractions() {
   const { api } = useApi()
   const memory = useState<Record<string, Entry>>('yejie-interactions', () => ({}))
+  // 同一作品的同一动作正在请求时忽略重复点击：连点只会发一个请求，
+  // 状态不会来回翻转，也不会把限流额度浪费在误触上。
+  const pending = new Set<string>()
 
   function state(slug: string): Entry {
     return memory.value[slug] || { liked: false, favorited: false, following: false }
@@ -31,21 +34,35 @@ export function useInteractions() {
   // 点赞 / 收藏开关（POST /api/v1/contents/{id}/reactions，幂等）。
   // 成功才更新本地乐观状态；401 等错误原样抛出，由调用方转为提示。
   async function toggleLike(slug: string, contentID: number): Promise<boolean> {
-    const liked = !state(slug).liked
-    await api(`/api/v1/contents/${contentID}/reactions`, {
-      method: 'POST', body: { kind: 'like', value: liked },
-    })
-    update(slug, { liked })
-    return liked
+    const key = `like:${slug}`
+    if (pending.has(key)) return state(slug).liked
+    pending.add(key)
+    try {
+      const liked = !state(slug).liked
+      await api(`/api/v1/contents/${contentID}/reactions`, {
+        method: 'POST', body: { kind: 'like', value: liked },
+      })
+      update(slug, { liked })
+      return liked
+    } finally {
+      pending.delete(key)
+    }
   }
 
   async function toggleFavorite(slug: string, contentID: number): Promise<boolean> {
-    const favorited = !state(slug).favorited
-    await api(`/api/v1/contents/${contentID}/reactions`, {
-      method: 'POST', body: { kind: 'favorite', value: favorited },
-    })
-    update(slug, { favorited })
-    return favorited
+    const key = `favorite:${slug}`
+    if (pending.has(key)) return state(slug).favorited
+    pending.add(key)
+    try {
+      const favorited = !state(slug).favorited
+      await api(`/api/v1/contents/${contentID}/reactions`, {
+        method: 'POST', body: { kind: 'favorite', value: favorited },
+      })
+      update(slug, { favorited })
+      return favorited
+    } finally {
+      pending.delete(key)
+    }
   }
 
   // 关注落库走 useFeed.follow()；这里只负责本地状态（深链接页暂未接服务端关注）。

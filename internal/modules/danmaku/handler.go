@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/jackc/pgx/v5"
@@ -18,6 +19,7 @@ import (
 	"github.com/yejie/voidxotv/internal/modules/auth"
 	"github.com/yejie/voidxotv/internal/modules/spam"
 	"github.com/yejie/voidxotv/internal/platform/httpserver"
+	"github.com/yejie/voidxotv/internal/platform/ratelimit"
 )
 
 const (
@@ -30,7 +32,12 @@ type Handler struct {
 	db   *pgxpool.Pool
 	auth *auth.Handler
 	log  *slog.Logger
+	// rate 是弹幕发送限流，未注入时不限制。
+	rate *ratelimit.Limiter
 }
+
+// SetRateLimiter 注入写接口限流器。
+func (h *Handler) SetRateLimiter(limiter *ratelimit.Limiter) { h.rate = limiter }
 
 func NewHandler(db *pgxpool.Pool, authHandler *auth.Handler, log *slog.Logger) *Handler {
 	return &Handler{db: db, auth: authHandler, log: log}
@@ -106,6 +113,12 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 
 // create 记录一条弹幕；body 限 30 字，time_ms 是发送时的视频播放位置。
 func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
+	// 弹幕 1 分钟 10 条：正常观影够用，刷屏会被挡住。
+	if principal, ok := auth.PrincipalFromContext(r.Context()); ok {
+		if !h.rate.Guard(w, r, "danmaku", "弹幕", principal.UserID, 10, time.Minute) {
+			return
+		}
+	}
 	id, err := contentID(r)
 	if err != nil {
 		h.fail(w, r, err)

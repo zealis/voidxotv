@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strconv"
+	"time"
 )
 
 // ErrInvalidJSON is returned for oversized, malformed or unexpected JSON bodies.
@@ -58,4 +60,16 @@ func Error(w http.ResponseWriter, status int, code, message, requestID string) {
 	_ = json.NewEncoder(w).Encode(ErrorEnvelope{Error: ErrorBody{
 		Code: code, Message: message, RequestID: requestID,
 	}})
+}
+
+// TooManyRequests 是所有限流接口的统一出口：文案固定为「XX速度太快啦」，
+// 前端直接把 message 展示给用户；Retry-After 给客户端一个可等待的秒数。
+func TooManyRequests(w http.ResponseWriter, r *http.Request, label string, retryAfter time.Duration) {
+	seconds := int(retryAfter.Seconds())
+	if seconds < 1 {
+		seconds = 1
+	}
+	w.Header().Set("Retry-After", strconv.Itoa(seconds))
+	Error(w, http.StatusTooManyRequests, "rate_limited",
+		label+"速度太快啦，休息一会儿再使用吧", RequestIDFromContext(r.Context()))
 }
