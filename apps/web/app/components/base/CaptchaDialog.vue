@@ -9,6 +9,8 @@ const host = ref<HTMLElement | null>(null)
 const label = ref('')
 const failed = ref('')
 const mounting = ref(false)
+// attempt 递增触发重新挂载：组件报错后给一个「重新加载」的出口。
+const attempt = ref(0)
 let widgetID: string | number | null = null
 let geetest: { destroy?: () => void } | null = null
 
@@ -20,6 +22,14 @@ const PROVIDER_LABEL: Record<string, string> = {
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms))
+
+// 服务商错误码翻成人话：1102xx 是「站点或域名不被接受」，300xxx 是连不上验证服务。
+// 原始码只打控制台，界面只留可操作的一句。
+function describe(provider: string, code?: string): string {
+  if (code?.startsWith('1102')) return '当前域名未在验证服务中启用，请添加后再试'
+  if (code?.startsWith('300')) return '网络无法连接验证服务，请检查网络后重试'
+  return provider === 'hcaptcha' ? '验证失败，请重试' : '验证组件加载失败，请重试'
+}
 
 async function waitFor<T>(pick: () => T | undefined, labelText: string): Promise<T> {
   for (let i = 0; i < 80; i++) {
@@ -61,6 +71,10 @@ async function mountWidget() {
   if (!dialog.value.open || !host.value) return
   mounting.value = true
   failed.value = ''
+  const fail = (code?: string) => {
+    if (code) console.warn('[captcha]', dialog.value.provider, 'error', code)
+    failed.value = describe(dialog.value.provider, code)
+  }
   label.value = PROVIDER_LABEL[dialog.value.provider] || ''
   teardown()
   // 每次都换一个新的容器：Turnstile 不允许对同一元素重复 render。
@@ -78,7 +92,8 @@ async function mountWidget() {
         theme: 'light',
         language: 'zh-cn',
         callback: (token: string) => done({ token }),
-        'error-callback': () => { failed.value = '验证组件加载失败，请重试' },
+        'error-callback': (code?: string) => fail(code),
+        'timeout-callback': () => fail(),
       })
     } else if (dialog.value.provider === 'recaptcha') {
       await loadScript('https://www.google.com/recaptcha/api.js?render=explicit&hl=zh-CN', 'recaptcha')
@@ -87,7 +102,7 @@ async function mountWidget() {
       widgetID = api.render(slot, {
         sitekey: dialog.value.siteKey,
         callback: (token: string) => done({ token }),
-        'error-callback': () => { failed.value = '验证组件加载失败，请重试' },
+        'error-callback': () => fail(),
       })
     } else if (dialog.value.provider === 'hcaptcha') {
       await loadScript('https://js.hcaptcha.com/1/api.js?render=explicit&hl=zh-CN', 'hcaptcha')
@@ -96,7 +111,7 @@ async function mountWidget() {
         sitekey: dialog.value.siteKey,
         theme: 'light',
         callback: (token: string) => done({ token }),
-        'error-callback': () => { failed.value = '验证失败，请重试' },
+        'error-callback': () => fail(),
       })
     } else if (dialog.value.provider === 'geetest') {
       await loadScript('https://static.geetest.com/v4/gt4.js', 'geetest')
@@ -113,23 +128,27 @@ async function mountWidget() {
             gen_time: value.gen_time,
           })
         })
-        instance.onError?.(() => { failed.value = '验证失败，请重试' })
+        instance.onError?.(() => fail())
       })
     } else {
       failed.value = '验证方式暂不可用'
     }
   } catch (cause) {
-    failed.value = cause instanceof Error ? cause.message : '验证组件加载失败'
+    failed.value = cause instanceof Error ? cause.message : '验证组件加载失败，请重试'
   } finally {
     mounting.value = false
   }
 }
 
-// 只盯「开关 + 序号」两个标量：getter 返回数组每次都是新引用，会无限重挂组件。
-watch(() => `${dialog.value.open}:${dialog.value.nonce}`, () => {
+// 只盯「开关 + 序号 + 重试次数」三个标量：getter 返回数组每次都是新引用，会无限重挂组件。
+watch(() => `${dialog.value.open}:${dialog.value.nonce}:${attempt.value}`, () => {
   if (dialog.value.open) void nextTick(mountWidget)
   else teardown()
 })
+
+function retry() {
+  attempt.value += 1
+}
 
 onBeforeUnmount(teardown)
 
@@ -153,7 +172,10 @@ function cancel() {
                否则 replaceChildren 会删掉 v-if 的注释锚点导致 patch 报错。 -->
           <div ref="host" class="captcha-mount" />
         </div>
-        <p v-if="failed" class="captcha-error" role="alert">{{ failed }}</p>
+        <p v-if="failed" class="captcha-error" role="alert">
+          {{ failed }}
+          <button type="button" class="captcha-retry" @click="retry">重新加载</button>
+        </p>
         <div class="captcha-foot">
           <span v-if="label" class="captcha-brand">{{ label }}</span>
           <button type="button" class="captcha-cancel" @click="cancel">取消</button>
@@ -227,6 +249,17 @@ function cancel() {
   margin: 10px 0 0;
   font-size: 12px;
   color: #c8322b;
+}
+.captcha-retry {
+  margin-left: 8px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: #c8322b;
+  font-size: 12px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
 }
 .captcha-foot {
   display: flex;

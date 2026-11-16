@@ -419,6 +419,9 @@ onMounted(() => { void load(); void loadSpam(); void loadCaptcha() })
           登录、注册、找回密码、修改密码与通行密钥登录在点击按钮后弹窗验证，不占用表单位置。
           开了两步验证的账号只在输入动态码那一步验证一次。
         </p>
+        <p v-if="captcha.provider !== 'off'" class="hint">
+          服务商后台要把本站域名加入允许列表（本地调试要把 localhost 一起加上），否则验证组件会报错。
+        </p>
       </div>
 
       <div v-if="writable" class="actions">
