@@ -101,7 +101,6 @@ func run() error {
 	adminRepo := admin.NewRepository(db)
 	adminSessions := admin.NewSessionStore(cacheStore.Client(), cfg)
 	aggregator := stats.NewAggregator(db, cacheStore.Client(), log)
-	var posterResolver admin.StoreResolver
 	adminHandler := admin.NewHandler(adminRepo, adminSessions, cfg, log, nil, aggregator)
 	adminHandler.SetCaptcha(captchaService)
 	interactionsHandler := interactions.NewHandler(db,
@@ -129,9 +128,9 @@ func run() error {
 	var seoHandler *seo.Handler
 	var searchHandler *search.Handler
 	if store, err := objectstore.New(cfg); err == nil {
-		posterResolver = store
-		adminHandler = admin.NewHandler(adminRepo, adminSessions, cfg, log,
-			posterResolver, aggregator)
+		// 用 setter 补注入对象存储，不要重建 Handler：重建会丢掉上面已注入的
+		// 人机验证服务，后台「功能开关 → 人机验证」就会永远显示未启用。
+		adminHandler.SetStore(store)
 		if err := store.EnsureBucket(ctx); err != nil {
 			log.Warn("bucket check failed", "error", err)
 		}

@@ -11,13 +11,12 @@ import (
 // secret 只写不读，接口只回「是否已配置」。
 
 func (h *Handler) captchaConfig(w http.ResponseWriter, r *http.Request) {
-	if h.captcha == nil {
-		httpserver.JSON(w, http.StatusOK, map[string]any{
-			"config": captcha.Config{Provider: captcha.ProviderOff}.AdminView(),
-		})
+	// 配置页读库，不读 Service 的 30 秒缓存：这里要显示真正落库的值。
+	cfg, err := captcha.LoadConfig(r.Context(), h.repo.db)
+	if err != nil {
+		h.writeError(w, r, err)
 		return
 	}
-	cfg := h.captcha.Current(r.Context())
 	httpserver.JSON(w, http.StatusOK, map[string]any{"config": cfg.AdminView()})
 }
 

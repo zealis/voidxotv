@@ -321,6 +321,10 @@ type Handler struct {
 // SetCaptcha 注入人机验证服务（后台只读写配置，不做判定）。
 func (h *Handler) SetCaptcha(service *captcha.Service) { h.captcha = service }
 
+// SetStore 注入对象存储（签名地址 / 删除对象）。组装层用 setter 而不是重建
+// Handler：重建会把已注入的 captcha、avatarSetter 一起丢掉。
+func (h *Handler) SetStore(store StoreResolver) { h.store = store }
+
 // AvatarSetter 给指定用户设置一张随机头像；返回签名地址。
 type AvatarSetter func(ctx context.Context, userID int64, seed string) (string, error)
 
