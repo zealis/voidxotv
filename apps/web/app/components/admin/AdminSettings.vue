@@ -358,13 +358,13 @@ function formatBytes(value: number): string {
           </div>
         </div>
         <div class="hot-weights">
-          <strong>热门榜聚合权重（§7.6）</strong>
+          <strong>热门榜聚合权重</strong>
           <div class="weights">
             <label>播放权重 <ElInputNumber v-model="hotPlay" :min="0" :max="1000" :step="0.5" /></label>
             <label>点赞权重 <ElInputNumber v-model="hotLike" :min="0" :max="1000" :step="0.5" /></label>
             <ElButton size="small" :loading="weightsBusy" @click="saveWeights">保存权重</ElButton>
           </div>
-          <p class="sub">下一次统计聚合（{{ settings.transcoding.profile_version }} 周期）生效。</p>
+          <p class="sub">下一次统计聚合后生效。</p>
         </div>
       </section>
 
@@ -649,6 +649,28 @@ dd { margin: 0; font-size: 12px; color: #e4e4e7; word-break: break-all; }
 .outbox-main { flex: 1; min-width: 0; display: grid; gap: 4px; }
 .outbox-err { margin: 0; font-size: 11px; color: #fca5a5; word-break: break-all; }
 .diagnostic-actions { margin-top: 10px; display: flex; align-items: center; gap: 10px; }
+.totp {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: 16px; flex-wrap: wrap;
+}
+.totp > div { min-width: 0; }
+.totp .sub { margin: 5px 0 0; }
+.totp-setup { margin-top: 12px; display: grid; gap: 10px; }
+.totp-setup .sub { margin: 0; }
+.totp-confirm { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.hot-weights {
+  margin-top: 16px; padding-top: 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.07);
+  display: grid; gap: 10px;
+}
+.hot-weights > strong { font-size: 12px; color: #f4f4f5; }
+.weights { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.weights label {
+  display: inline-flex; align-items: center; gap: 8px;
+  font-size: 12px; color: #c9c9d1;
+}
+.weights :deep(.el-input-number) { width: 132px; }
+.hot-weights .sub { margin: 0; }
 .table { --el-table-bg-color: transparent; --el-table-tr-bg-color: transparent; }
 .strong { font-size: 12px; color: #f4f4f5; }
 .sub { font-size: 11px; color: #8b8b93; }
