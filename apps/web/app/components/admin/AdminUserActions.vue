@@ -10,6 +10,7 @@ const props = defineProps<{ row: AdminUserRow }>()
 const emit = defineEmits<{
   sanction: [row: AdminUserRow, action: Action]
   avatar: [row: AdminUserRow]
+  resetTotp: [row: AdminUserRow]
 }>()
 
 const { can } = useAdminApi()
@@ -34,6 +35,10 @@ const writable = computed(() => can('users:sanction'))
       @click="emit('sanction', props.row, 'unverify_creator')"
     >取消认证</ElButton>
     <ElButton size="small" plain @click="emit('avatar', props.row)">头像</ElButton>
+    <ElButton
+      v-if="props.row.has_totp" size="small" plain type="warning"
+      @click="emit('resetTotp', props.row)"
+    >重置二次验证</ElButton>
   </div>
   <span v-else class="sub">只读角色</span>
 </template>

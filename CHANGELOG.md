@@ -39,6 +39,19 @@
 
 <!-- 下次改动写在这里；发布时由 bump-version.mjs 提升为正式版本条目。 -->
 
+## [0.39.0] - 2026-11-16
+
+### 新增
+
+- **后台用户管理增加「重置二次验证」**：用户丢失验证器与恢复码时的唯一恢复路径。
+  - `POST /api/v1/admin/users/{id}/totp/reset`（`users:sanction` 权限 + step-up）：
+    清空 `totp_secret` / `totp_recovery`，并发一条「两步验证已重置」系统通知；
+    动作写审计（`user.reset_totp`）。
+  - 用户列表下发 `has_totp`，只有开启过两步验证的行才显示该按钮；点击有二次确认弹窗，
+    说明会清空密钥与恢复码。
+  - `.tools/headless-test/m104-admin-reset-totp.js`：8 项全过（无 step-up 被拒、
+    重置后密钥清空、通知入库、用户回到密码直登）。
+
 ## [0.38.0] - 2026-11-16
 
 ### 新增

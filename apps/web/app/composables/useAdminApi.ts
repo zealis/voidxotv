@@ -85,6 +85,7 @@ export interface AdminUserRow {
   created_at: string
   last_sanction: string | null
   content_count: number
+  has_totp?: boolean
 }
 
 export interface AdminTopic {

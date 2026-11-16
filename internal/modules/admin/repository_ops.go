@@ -24,6 +24,8 @@ type AdminUserRow struct {
 	CreatedAt    time.Time `json:"created_at"`
 	LastSanction *string   `json:"last_sanction"`
 	ContentCount int64     `json:"content_count"`
+	// HasTOTP 让前端只在开启过两步验证的行上显示「重置」入口。
+	HasTOTP bool `json:"has_totp"`
 }
 
 func (r *Repository) ListUsers(ctx context.Context, query string, limit int) ([]AdminUserRow, error) {
@@ -31,7 +33,8 @@ func (r *Repository) ListUsers(ctx context.Context, query string, limit int) ([]
 		SELECT u.id, u.handle, u.role, u.status, u.created_at,
 		       (SELECT action FROM user_sanctions s WHERE s.user_id = u.id
 		        ORDER BY created_at DESC LIMIT 1),
-		       (SELECT count(*) FROM contents c WHERE c.author_id = u.id)
+		       (SELECT count(*) FROM contents c WHERE c.author_id = u.id),
+		       u.totp_secret <> ''
 		FROM users u
 		WHERE ($1 = '' OR u.handle ILIKE '%' || $1 || '%')
 		ORDER BY u.created_at DESC LIMIT $2`, query, limit)
@@ -730,4 +733,33 @@ func (r *Repository) Diagnostics(ctx context.Context) (map[string]any, error) {
 		WHERE desired_version > published_version`).Scan(&stalePages)
 	result["stale_pages"] = stalePages
 	return result, nil
+}
+
+// ResetUserTOTP 由管理员重置某个用户的两步验证：清空密钥与恢复码，并给用户发通知。
+// 用户丢失验证器 / 恢复码时这是唯一的自助外恢复路径，所以必须走 step-up 并留审计。
+func (r *Repository) ResetUserTOTP(ctx context.Context, userID int64) error {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	tag, err := tx.Exec(ctx, `
+		UPDATE users SET totp_secret = '', totp_recovery = '[]'::jsonb, updated_at = now()
+		WHERE id = $1`, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrInvalidInput
+	}
+	if _, err := notifications.Dispatch(ctx, tx, notifications.Message{
+		UserID:   userID,
+		Kind:     "account",
+		Category: notifications.KindSystem,
+		Title:    "两步验证已重置",
+		Body:     "管理员已重置你的两步验证，请重新在设置中开启。",
+	}); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }

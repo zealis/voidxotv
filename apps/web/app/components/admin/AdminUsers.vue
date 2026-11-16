@@ -33,6 +33,38 @@ const avatarDialog = reactive({
   error: '',
 })
 
+// 重置某个用户的两步验证：丢失验证器 / 恢复码时的最后手段，需要二次确认。
+const totpDialog = reactive({
+  open: false,
+  user: null as AdminUserRow | null,
+  pending: false,
+  error: '',
+})
+
+function openTotpDialog(raw: unknown) {
+  totpDialog.user = raw as AdminUserRow
+  totpDialog.error = ''
+  totpDialog.open = true
+}
+
+async function resetTOTP() {
+  if (!totpDialog.user) return
+  totpDialog.pending = true
+  totpDialog.error = ''
+  try {
+    await request(`/api/v1/admin/users/${totpDialog.user.id}/totp/reset`, {
+      method: 'POST', body: {}, csrf: true,
+    })
+    ElMessage.success(`已重置 @${totpDialog.user.handle} 的两步验证`)
+    totpDialog.open = false
+    await load()
+  } catch (cause) {
+    totpDialog.error = cause instanceof Error ? cause.message : '操作失败'
+  } finally {
+    totpDialog.pending = false
+  }
+}
+
 function openAvatarDialog(raw: unknown) {
   avatarDialog.open = true
   avatarDialog.user = raw as AdminUserRow
@@ -176,6 +208,7 @@ const statusMeta: Record<string, { text: string; tone: Tone }> = {
           <template #default="scope">
             <AdminUserActions
               :row="asUser(scope.row)" @sanction="openDialog" @avatar="openAvatarDialog"
+              @reset-totp="openTotpDialog"
             />
           </template>
         </ElTableColumn>
@@ -209,7 +242,9 @@ const statusMeta: Record<string, { text: string; tone: Tone }> = {
           </div>
           <div><dt>注册</dt><dd>{{ new Date(row.created_at).toLocaleDateString('zh-CN') }}</dd></div>
         </dl>
-        <AdminUserActions :row="row" @sanction="openDialog" @avatar="openAvatarDialog" />
+        <AdminUserActions
+          :row="row" @sanction="openDialog" @avatar="openAvatarDialog" @reset-totp="openTotpDialog"
+        />
       </article>
     </div>
     </template>
@@ -227,6 +262,22 @@ const statusMeta: Record<string, { text: string; tone: Tone }> = {
           type="primary" :loading="avatarDialog.pending"
           :disabled="!avatarDialog.seed" @click="applyAvatar"
         >使用这张</ElButton>
+      </template>
+    </ElDialog>
+
+    <ElDialog
+      v-model="totpDialog.open"
+      :title="`重置 @${totpDialog.user?.handle || ''} 的两步验证`"
+      width="420px"
+    >
+      <p class="dialog-tip">
+        将清空该用户的动态码密钥与全部恢复码，并发送站内通知；用户可重新开启。
+        请确认已核实其身份。
+      </p>
+      <p v-if="totpDialog.error" class="dialog-error">{{ totpDialog.error }}</p>
+      <template #footer>
+        <ElButton @click="totpDialog.open = false">取消</ElButton>
+        <ElButton type="danger" :loading="totpDialog.pending" @click="resetTOTP">确认重置</ElButton>
       </template>
     </ElDialog>
 
