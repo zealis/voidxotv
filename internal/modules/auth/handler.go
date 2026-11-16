@@ -54,6 +54,22 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/auth/login", h.login)
 	// 两步验证：密码正确先拿一次性挑战，动态码 / 恢复码通过后才发会话 Cookie。
 	mux.HandleFunc("POST /api/v1/auth/totp/verify", h.verifyTOTPLogin)
+	// 通行密钥：可发现凭证一键登录，也可在敏感操作中代替密码 step-up。
+	mux.Handle("POST /api/v1/auth/passkey/register/begin",
+		h.RequireAuth(h.RequireCSRF(http.HandlerFunc(h.passkeyRegisterBegin))))
+	mux.Handle("POST /api/v1/auth/passkey/register/finish",
+		h.RequireAuth(h.RequireCSRF(http.HandlerFunc(h.passkeyRegisterFinish))))
+	mux.Handle("GET /api/v1/auth/passkey/list", h.RequireAuth(http.HandlerFunc(h.passkeyList)))
+	mux.Handle("POST /api/v1/auth/passkey/{id}/rename",
+		h.RequireAuth(h.RequireCSRF(http.HandlerFunc(h.passkeyRename))))
+	mux.Handle("DELETE /api/v1/auth/passkey/{id}",
+		h.RequireAuth(h.RequireCSRF(http.HandlerFunc(h.passkeyDelete))))
+	mux.HandleFunc("POST /api/v1/auth/passkey/login/begin", h.passkeyLoginBegin)
+	mux.HandleFunc("POST /api/v1/auth/passkey/login/finish", h.passkeyLoginFinish)
+	mux.Handle("POST /api/v1/auth/passkey/step-up/begin",
+		h.RequireAuth(h.RequireCSRF(http.HandlerFunc(h.passkeyStepUpBegin))))
+	mux.Handle("POST /api/v1/auth/passkey/step-up/finish",
+		h.RequireAuth(h.RequireCSRF(http.HandlerFunc(h.passkeyStepUpFinish))))
 	mux.Handle("GET /api/v1/me/totp", h.RequireAuth(http.HandlerFunc(h.totpState)))
 	mux.Handle("POST /api/v1/me/totp/setup",
 		h.RequireAuth(h.RequireCSRF(http.HandlerFunc(h.totpSetup))))
@@ -204,8 +220,14 @@ func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
 	principal, _ := PrincipalFromContext(r.Context())
+	// 前端据此在二次确认弹窗里提供「用通行密钥代替密码」入口。
+	hasPasskey, err := h.svc.repo.HasPasskey(r.Context(), principal.UserID)
+	if err != nil {
+		hasPasskey = false
+	}
 	httpserver.JSON(w, http.StatusOK, map[string]any{
-		"user_id": principal.UserID, "handle": principal.Handle, "roles": principal.Roles,
+		"user_id": principal.UserID, "handle": principal.Handle,
+		"roles": principal.Roles, "has_passkey": hasPasskey,
 	})
 }
 

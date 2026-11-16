@@ -19,6 +19,8 @@ type RequestOptions = {
   body?: unknown
   signal?: AbortSignal
   headers?: Record<string, string>
+  /** 公开写接口（登录 / 通行密钥验证）尚未建立会话，不能去取 CSRF token。 */
+  csrf?: false
 }
 
 type Envelope<T> = { data?: T; error?: ApiFailure }
@@ -43,6 +45,7 @@ export function useApi() {
     const headers: Record<string, string> = { ...(options.headers || {}) }
     const isWrite = !['GET', 'HEAD', 'OPTIONS'].includes(method)
     const unauthenticated = path === '/api/v1/auth/register' || path === '/api/v1/auth/login'
+      || options.csrf === false
     if (isWrite && !unauthenticated) {
       headers['X-CSRF-Token'] = await ensureCsrf()
     }

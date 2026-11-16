@@ -106,6 +106,22 @@ node scripts/dev.mjs reset-limits  # 清空登录限流计数（手测输错密�
 - 关闭两步验证、重置恢复码属于敏感操作，需要重新输入登录密码换 step-up 令牌。
 - 存储迁移：`000027_user_totp`（`totp_secret` / `totp_recovery`）。
 
+## 通行密钥
+
+前台账号可以在「设置 → 账号 → 通行密钥」添加 Passkey（WebAuthn）：指纹、面容或设备 PIN，
+用可发现凭证实现无用户名登录。
+
+- Go 侧用 `github.com/go-webauthn/webauthn` 完成注册 / 断言校验；只保存凭证记录，
+  私钥始终留在验证器里。注册要求平台验证器 + 可发现凭证 + 用户验证。
+- 迁移 `000028_user_passkeys`：`credential` 存完整凭证 JSON，`credential_id` 唯一，
+  只记录名称与最后使用时间。
+- 登录密码成功后，浏览器把账号记 30 天（`yj_passkey_account`）；期内回来只需验证
+  通行密钥，点「切换账号」会清掉记忆并显示密码表单。
+- 通行密钥可以代替重新输入密码完成敏感操作的 step-up；TOTP 只在走密码登录时
+  作为额外一道保险，通行密钥登录本身不再要求动态码。
+- 本地开发时 WebAuthn 的 RPID 不接受 IP，服务端把 `127.0.0.1` 映射成 `localhost`，
+  测试要从 `http://localhost:3000` 打开；生产直接用站点域名。
+
 ## 版本与更新日志
 
 - 版本号的事实来源是根目录 [`VERSION`](VERSION)，变更记录见 [`CHANGELOG.md`](CHANGELOG.md)。

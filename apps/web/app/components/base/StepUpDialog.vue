@@ -10,14 +10,37 @@ const totp = ref('')
 const needTotp = ref(false)
 const busy = ref(false)
 const error = ref('')
+const hasPasskey = ref(false)
+const passkey = usePasskey()
 
-watch(() => state.value.open, (open) => {
+watch(() => state.value.open, async (open) => {
   if (!open) return
   password.value = ''
   totp.value = ''
   needTotp.value = false
   error.value = ''
+  hasPasskey.value = false
+  if (state.value.scope !== 'user' || !passkey.supported) return
+  try {
+    // 通行密钥可以代替重新输密码，只有确实绑定过才给这个入口。
+    const me = await api<{ has_passkey?: boolean }>('/api/v1/auth/me')
+    hasPasskey.value = !!me?.has_passkey
+  } catch { /* 读不到就只显示密码确认 */ }
 })
+
+async function confirmWithPasskey() {
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    const data = await passkey.stepUp()
+    succeed('user', data.token, data.expires_in)
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : '通行密钥验证失败'
+  } finally {
+    busy.value = false
+  }
+}
 
 function messageOf(cause: unknown): string {
   const payload = (cause as { data?: { error?: { code?: string } } }).data
@@ -95,6 +118,10 @@ async function submit() {
 
       <div class="dialog-actions">
         <button type="button" class="btn" @click="cancel">取消</button>
+        <button
+          v-if="hasPasskey && state.scope === 'user'" type="button" class="btn"
+          :disabled="busy" @click="confirmWithPasskey"
+        >用通行密钥确认</button>
         <button type="submit" class="btn primary" :disabled="busy">
           {{ busy ? '验证中…' : '确认' }}
         </button>

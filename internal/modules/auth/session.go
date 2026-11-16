@@ -201,3 +201,21 @@ func (s *SessionStore) GetTOTPChallenge(ctx context.Context, token string) (int6
 	}
 	return s.client.Get(ctx, totpLoginPrefix+token).Int64()
 }
+
+const (
+	passkeyCeremonyPrefix = "yejie:passkey:"
+	passkeyCeremonyTTL    = 5 * time.Minute
+)
+
+// SaveCeremony 暂存 WebAuthn 注册的 challenge / 用户 ID 等一次性数据。
+func (s *SessionStore) SaveCeremony(ctx context.Context, kind, token string, payload []byte) error {
+	return s.client.Set(ctx, passkeyCeremonyPrefix+kind+":"+token, payload, passkeyCeremonyTTL).Err()
+}
+
+// TakeCeremony 原子取出 ceremony 数据；一个 challenge 只能用一次。
+func (s *SessionStore) TakeCeremony(ctx context.Context, kind, token string) ([]byte, error) {
+	if token == "" {
+		return nil, goredis.Nil
+	}
+	return s.client.GetDel(ctx, passkeyCeremonyPrefix+kind+":"+token).Bytes()
+}

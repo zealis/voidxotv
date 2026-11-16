@@ -10,6 +10,8 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/go-webauthn/webauthn/webauthn"
+
 	"github.com/yejie/voidxotv/internal/platform/config"
 )
 
@@ -45,6 +47,9 @@ type Service struct {
 	cfg       config.Config
 	log       *slog.Logger
 	dummyHash string
+	// passkey 为 nil 表示站点 URL 配置无法构造 WebAuthn，通行密钥接口返回 503，
+	// 其余登录方式不受影响。
+	passkey *webauthn.WebAuthn
 }
 
 func NewService(repo *Repository, sessions *SessionStore, limiter *LoginLimiter,
@@ -54,7 +59,14 @@ func NewService(repo *Repository, sessions *SessionStore, limiter *LoginLimiter,
 	if err != nil {
 		dummy = "$argon2id$v=19$m=65536,t=3,p=2$AAAAAAAAAAAAAAAAAAAAAA$AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
 	}
-	return &Service{repo: repo, sessions: sessions, limiter: limiter, cfg: cfg, log: log, dummyHash: dummy}
+	wa, err := newPasskeyWebAuthn(cfg)
+	if err != nil {
+		log.Warn("passkey disabled", "error", err)
+	}
+	return &Service{
+		repo: repo, sessions: sessions, limiter: limiter, cfg: cfg,
+		log: log, dummyHash: dummy, passkey: wa,
+	}
 }
 
 // RegisterInput 只需要邮箱与密码：夜街号（= 用户 ID）与默认昵称由数据库生成。

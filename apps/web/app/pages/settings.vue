@@ -36,6 +36,13 @@ interface TOTPState {
   recovery_remaining: number
 }
 
+interface PasskeyItem {
+  id: number
+  name: string
+  created_at: string
+  last_used_at?: string
+}
+
 const { api, upload, getMe } = useApi()
 
 const { open: openAuthDialog } = useAuthDialog()
@@ -73,6 +80,15 @@ const totpError = ref('')
 const totpCodesOpen = ref(false)
 const totpCodes = ref<string[]>([])
 const totpDisabling = ref(false)
+
+// 通行密钥：添加 / 改名 / 删除都走 step-up（可用密码或已有通行密钥确认）。
+const passkey = usePasskey()
+const passkeys = ref<PasskeyItem[]>([])
+const passkeyBusy = ref(false)
+const passkeyNameOpen = ref(false)
+const passkeyEditId = ref(0)
+const passkeyName = ref('')
+const passkeyDeleting = ref<PasskeyItem | null>(null)
 
 function openRandomAvatar() {
   pickedSeed.value = ''
@@ -162,6 +178,7 @@ async function load() {
     bio.value = owner.bio
     avatarUrl.value = owner.avatar_url || ''
     await loadTOTPState()
+    await loadPasskeys()
     asyncState.succeed()
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) {
@@ -343,6 +360,71 @@ async function changePassword() {
     pwd.error = errorMessage(error)
   } finally {
     pwd.busy = false
+  }
+}
+
+function formatDate(value: string): string {
+  const date = new Date(value)
+  if (Number.isNaN(date.getTime())) return ''
+  return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`
+}
+
+async function loadPasskeys() {
+  try {
+    const result = await api<{ items: PasskeyItem[] }>('/api/v1/auth/passkey/list')
+    passkeys.value = result?.items || []
+  } catch { passkeys.value = [] }
+}
+
+async function addPasskey() {
+  passkeyBusy.value = true
+  try {
+    const item = await passkey.register()
+    passkeys.value = [...passkeys.value, { ...item, created_at: new Date().toISOString() }]
+    flashSaved('通行密钥已添加')
+  } catch (error) {
+    message.value = errorMessage(error)
+  } finally {
+    passkeyBusy.value = false
+  }
+}
+
+function openPasskeyName(item: PasskeyItem) {
+  passkeyEditId.value = item.id
+  passkeyName.value = item.name
+  passkeyNameOpen.value = true
+}
+
+async function savePasskeyName() {
+  const name = passkeyName.value.trim()
+  if (!name) return
+  passkeyBusy.value = true
+  try {
+    await api(`/api/v1/auth/passkey/${passkeyEditId.value}/rename`, {
+      method: 'POST', body: { name },
+    })
+    passkeys.value = passkeys.value.map((item) => item.id === passkeyEditId.value ? { ...item, name } : item)
+    passkeyNameOpen.value = false
+    flashSaved('名称已更新')
+  } catch (error) {
+    message.value = errorMessage(error)
+  } finally {
+    passkeyBusy.value = false
+  }
+}
+
+async function deletePasskey() {
+  if (!passkeyDeleting.value) return
+  passkeyBusy.value = true
+  try {
+    await api(`/api/v1/auth/passkey/${passkeyDeleting.value.id}`, { method: 'DELETE' })
+    passkeys.value = passkeys.value.filter((item) => item.id !== passkeyDeleting.value?.id)
+    passkeyDeleting.value = null
+    flashSaved('通行密钥已删除')
+  } catch (error) {
+    message.value = errorMessage(error)
+  } finally {
+    passkeyBusy.value = false
   }
 }
 
@@ -540,6 +622,29 @@ onBeforeUnmount(() => {
             <button v-else type="button" class="btn" :disabled="totpBusy" @click="openTOTPSetup">开启</button>
           </div>
         </div>
+        <div class="row">
+          <div class="label">
+            <strong>通行密钥</strong>
+            <small>指纹、面容或设备 PIN 免密码登录，30 天内再次登录只需验证</small>
+          </div>
+          <div class="control">
+            <button
+              v-if="passkey.supported" type="button" class="btn"
+              :disabled="passkeyBusy" @click="addPasskey"
+            >{{ passkeyBusy ? '添加中…' : '添加通行密钥' }}</button>
+            <span v-else class="value">当前浏览器不支持</span>
+          </div>
+        </div>
+        <ul v-if="passkeys.length" class="passkey-list">
+          <li v-for="item in passkeys" :key="item.id">
+            <span class="name">{{ item.name }}</span>
+            <span class="meta">添加于 {{ formatDate(item.created_at) }}<template v-if="item.last_used_at"> · 最近使用 {{ formatDate(item.last_used_at) }}</template></span>
+            <span class="ops">
+              <button type="button" class="btn" @click="openPasskeyName(item)">改名</button>
+              <button type="button" class="btn" @click="passkeyDeleting = item">删除</button>
+            </span>
+          </li>
+        </ul>
         <div class="foot">
           <button type="button" class="btn primary" :disabled="profileSaving" @click="saveProfile">
             {{ profileSaving ? '保存中…' : '保存资料' }}
@@ -770,6 +875,25 @@ onBeforeUnmount(() => {
       关闭后登录只需密码。执行前会要求重新输入登录密码确认。
     </VpConfirmDialog>
 
+    <VpDialog :open="passkeyNameOpen" title="通行密钥改名" :busy="passkeyBusy" @close="passkeyNameOpen = false">
+      <label class="field">
+        <span>名称</span>
+        <input v-model="passkeyName" class="text" maxlength="40" placeholder="例如：我的笔记本" />
+      </label>
+      <div class="dialog-actions">
+        <button type="button" class="btn" @click="passkeyNameOpen = false">取消</button>
+        <button type="button" class="btn primary" :disabled="passkeyBusy || !passkeyName.trim()" @click="savePasskeyName">保存</button>
+      </div>
+    </VpDialog>
+
+    <VpConfirmDialog
+      :open="!!passkeyDeleting" title="删除通行密钥" :busy="passkeyBusy"
+      confirm-text="删除" busy-text="删除中…"
+      @close="passkeyDeleting = null" @confirm="deletePasskey"
+    >
+      删除后本机将无法用这把通行密钥登录，其他设备上的密钥不受影响。
+    </VpConfirmDialog>
+
     <VpConfirmDialog
       :open="avatarConfirming" title="移除头像" :busy="avatarBusy"
       confirm-text="移除" busy-text="移除中…"
@@ -920,6 +1044,15 @@ input.text { width: 200px; }
   word-break: break-all; user-select: all;
 }
 .code-input { letter-spacing: 6px; text-align: center; }
+.passkey-list { list-style: none; margin: 0 0 6px; padding: 0; display: grid; gap: 8px; }
+.passkey-list li {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding: 10px 12px; border-radius: 10px;
+  background: var(--vp-tool-surface-2);
+}
+.passkey-list .name { font-size: 13px; color: var(--vp-tool-text); }
+.passkey-list .meta { flex: 1; font-size: 11px; color: var(--vp-tool-text-2); }
+.passkey-list .ops { display: flex; gap: 8px; }
 .recovery-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
 .recovery-list code {
   padding: 8px 10px; border-radius: 8px; text-align: center;

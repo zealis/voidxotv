@@ -39,6 +39,28 @@
 
 <!-- 下次改动写在这里；发布时由 bump-version.mjs 提升为正式版本条目。 -->
 
+## [0.37.0] - 2026-11-16
+
+### 新增
+
+- **前台账号通行密钥（Passkey / WebAuthn），30 天内重新登录只需验证密钥**：
+  参考 Owlsgo `twofa` / `passkey` 插件，但不是照搬 PHP 实现，而是用
+  `github.com/go-webauthn/webauthn` 做标准的注册 / 断言校验。
+  - `migrations/000028_user_passkeys`：`credential_id` 唯一、凭证记录 JSONB、
+    名称与 `last_used_at`；公钥与签名计数只存在服务端，私钥只在验证器里。
+  - 注册要求平台验证器 + 可发现凭证 + 用户验证，登录走 `BeginDiscoverableLogin`
+    不需要输入账号；密码登录时额外要求 TOTP，通行密钥登录本身就是第二因子，
+    不再重复要求动态码。
+  - 登录成功后浏览器记住账号 30 天（`yj_passkey_account`），期内回来显示
+    「使用通行密钥登录」，可「切换账号」清掉记忆走密码登录其它账号。
+  - 敏感操作的 step-up 可以用通行密钥代替重新输入密码；`StepUpDialog` 按
+    `/api/v1/auth/me` 的 `has_passkey` 决定是否显示这个入口。
+  - `useApi` 新增 `csrf:false`，供登录 / TOTP 验证 / 通行密钥验证这类
+    尚未建立会话的公开写接口使用（原来会先去取 CSRF 而 401，请求发不出去）。
+  - 本地开发 RPID 把 IP 映射成 `localhost`（WebAuthn 不允许 IP 作 RPID）。
+  - `.tools/headless-test/m102-passkey.js`：虚拟验证器 11 项全过（注册、30 天
+    免密登录、无密码表单、通行密钥 step-up 删除、切换账号）。
+
 ## [0.36.1] - 2026-11-16
 
 ### 修复

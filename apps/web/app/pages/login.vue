@@ -11,6 +11,58 @@ const errorText = ref('')
 // 开启两步验证的账号：浏览器只拿到一次性挑战，输入动态码 / 恢复码后才发会话。
 const totpChallenge = ref('')
 const totpCode = ref('')
+// 记住上次成功登录的账号 30 天：期间回来只需通行密钥，也可切换成其它账号。
+const REMEMBER_KEY = 'yj_passkey_account'
+const REMEMBER_DAYS = 30
+interface RememberedAccount { email: string; at: number }
+const remembered = ref<RememberedAccount | null>(null)
+const showPassword = ref(true)
+const passkeyBusy = ref(false)
+const passkey = usePasskey()
+
+function readRemembered() {
+  if (!import.meta.client) return null
+  try {
+    const raw = JSON.parse(localStorage.getItem(REMEMBER_KEY) || 'null') as RememberedAccount | null
+    if (!raw?.email || typeof raw.at !== 'number') return null
+    if (Date.now() - raw.at > REMEMBER_DAYS * 24 * 60 * 60 * 1000) {
+      localStorage.removeItem(REMEMBER_KEY)
+      return null
+    }
+    return raw
+  } catch { return null }
+}
+
+function remember(emailValue: string) {
+  if (!import.meta.client || !emailValue) return
+  localStorage.setItem(REMEMBER_KEY, JSON.stringify({ email: emailValue, at: Date.now() }))
+}
+
+function switchAccount() {
+  if (import.meta.client) localStorage.removeItem(REMEMBER_KEY)
+  remembered.value = null
+  showPassword.value = true
+  errorText.value = ''
+}
+
+async function loginWithPasskey() {
+  errorText.value = ''
+  passkeyBusy.value = true
+  try {
+    await passkey.login()
+    remember(remembered.value?.email || '')
+    await navigateTo(redirectTarget())
+  } catch (cause) {
+    errorText.value = cause instanceof Error ? cause.message : '通行密钥验证失败'
+  } finally {
+    passkeyBusy.value = false
+  }
+}
+
+onMounted(() => {
+  remembered.value = readRemembered()
+  showPassword.value = !remembered.value
+})
 const route = useRoute()
 
 // 登录只认「邮箱 + 密码」；夜街号（= 用户 ID）与默认昵称由服务端生成。
@@ -36,7 +88,7 @@ async function verifyTOTP() {
   busy.value = true
   try {
     await api('/api/v1/auth/totp/verify', {
-      method: 'POST',
+      method: 'POST', csrf: false,
       body: {
         challenge: totpChallenge.value, code: totpCode.value.trim(), device_id: 'web-publish',
       },
@@ -77,6 +129,7 @@ async function submit() {
         method: 'POST',
         body: { email: account, password: password.value, device_id: 'web-publish' },
       })
+    remember(account)
     if (loginResult?.totp_required && loginResult.challenge) {
       totpChallenge.value = loginResult.challenge
       totpCode.value = ''
@@ -99,12 +152,22 @@ async function submit() {
         <span class="sub">创作者工作台</span>
       </header>
 
-      <h1>{{ totpChallenge ? '两步验证' : mode === 'login' ? '登录' : '创建账号' }}</h1>
+      <h1>{{ totpChallenge ? '两步验证' : remembered && showPassword === false ? '欢迎回来' : mode === 'login' ? '登录' : '创建账号' }}</h1>
       <p class="hint">
-        {{ totpChallenge ? '输入验证器 App 的 6 位动态码；没有设备时可输入一次恢复码。' : '登录后即可上传、转码并发布作品。' }}
+        {{ totpChallenge ? '输入验证器 App 的 6 位动态码；没有设备时可输入一次恢复码。'
+          : remembered && showPassword === false ? `继续使用 ${remembered.email}` : '登录后即可上传、转码并发布作品。' }}
       </p>
 
-      <div v-if="!totpChallenge" class="tabs" role="tablist">
+      <!-- 30 天内回来：只需通行密钥；随时可以切换成其它账号。 -->
+      <div v-if="remembered && !showPassword && !totpChallenge && passkey.supported" class="passkey-entry">
+        <button class="primary" type="button" :disabled="passkeyBusy" @click="loginWithPasskey">
+          {{ passkeyBusy ? '验证中…' : '使用通行密钥登录' }}
+        </button>
+        <button type="button" class="back-link" @click="switchAccount">切换账号</button>
+        <p v-if="errorText" class="error" role="alert">{{ errorText }}</p>
+      </div>
+
+      <div v-if="!totpChallenge && (!remembered || showPassword)" class="tabs" role="tablist">
         <button type="button" :class="{ active: mode === 'login' }" @click="mode = 'login'">登录</button>
         <button type="button" :class="{ active: mode === 'register' }" @click="mode = 'register'">注册</button>
       </div>
@@ -124,7 +187,7 @@ async function submit() {
         <button type="button" class="back-link" @click="totpChallenge = ''; errorText = ''">返回登录</button>
       </form>
 
-      <form v-else @submit.prevent="submit">
+      <form v-else-if="!remembered || showPassword" @submit.prevent="submit">
         <label>
           <span>邮箱</span>
           <input v-model="email" type="email" inputmode="email" autocomplete="username" placeholder="you@example.com" />
@@ -144,7 +207,7 @@ async function submit() {
         </button>
       </form>
 
-      <p v-if="mode === 'login' && !totpChallenge" class="reset-link">
+      <p v-if="mode === 'login' && !totpChallenge && (!remembered || showPassword)" class="reset-link">
         <NuxtLink to="/reset-password">忘记密码？</NuxtLink>
       </p>
 
@@ -196,6 +259,8 @@ input:focus { border-color: var(--vp-color-brand); }
 }
 .primary:disabled { opacity: 0.6; cursor: not-allowed; }
 .error { margin: 0; padding: 9px 11px; border-radius: 8px; background: rgba(255, 70, 70, 0.14); color: #ffb4b4; font-size: 12px; }
+.passkey-entry { display: grid; gap: 10px; margin-top: 20px; }
+.passkey-entry .error { margin-top: 4px; }
 .totp-input { letter-spacing: 4px; text-align: center; }
 .back-link {
   display: block; margin: 12px auto 0; padding: 0;
