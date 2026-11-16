@@ -97,7 +97,15 @@ export function usePasskey() {
     })
   }
 
-  return { supported: passkeySupported(), register, login, stepUp }
+  // 登录页用它决定是否展示「使用通行密钥登录」：站点没有凭证时不显示入口。
+  async function available(): Promise<boolean> {
+    try {
+      const data = await api<{ registered?: boolean }>('/api/v1/auth/passkey/available', { csrf: false })
+      return !!data?.registered
+    } catch { return false }
+  }
+
+  return { supported: passkeySupported(), available, register, login, stepUp }
 }
 
 // 后台账号：同样的浏览器流程，接口与 CSRF 走 useAdminApi 的独立会话。
@@ -132,6 +140,13 @@ export function useAdminPasskey() {
     })
   }
 
+  async function available(): Promise<boolean> {
+    try {
+      const data = await request<{ registered?: boolean }>('/api/v1/admin/auth/passkey/available')
+      return !!data?.registered
+    } catch { return false }
+  }
+
   async function stepUp(): Promise<{ token: string; expires_in: number }> {
     if (!passkeySupported()) throw new Error('当前浏览器不支持通行密钥')
     const options = await request<PasskeyOption>('/api/v1/admin/auth/passkey/step-up/begin', {
@@ -144,5 +159,5 @@ export function useAdminPasskey() {
     })
   }
 
-  return { supported: passkeySupported(), register, login, stepUp }
+  return { supported: passkeySupported(), available, register, login, stepUp }
 }

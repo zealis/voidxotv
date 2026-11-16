@@ -16,6 +16,9 @@ func (h *Handler) writePasskeyError(w http.ResponseWriter, r *http.Request, err 
 	switch {
 	case errors.Is(err, ErrPasskeyDisabled):
 		code, message, status = "passkey_unavailable", "通行密钥暂不可用", http.StatusServiceUnavailable
+	case errors.Is(err, ErrPasskeyNotRegistered):
+		code, message, status = "passkey_not_registered",
+			"还没有绑定通行密钥，请用密码登录后在设置里添加", http.StatusBadRequest
 	case errors.Is(err, ErrPasskeyNotFound):
 		code, message, status = "not_found", "通行密钥不存在", http.StatusNotFound
 	case errors.Is(err, ErrUserNotFound):
@@ -35,6 +38,15 @@ func (h *Handler) writePasskeyError(w http.ResponseWriter, r *http.Request, err 
 type passkeyResponse struct {
 	Token    string          `json:"token"`
 	Response json.RawMessage `json:"response"`
+}
+
+// passkeyAvailable 公开探针：站点还没有任何前台凭证时，登录页不显示通行密钥入口。
+func (h *Handler) passkeyAvailable(w http.ResponseWriter, r *http.Request) {
+	registered := false
+	if h.svc.passkey != nil {
+		registered = h.svc.repo.AnyPasskey(r.Context())
+	}
+	httpserver.JSON(w, http.StatusOK, map[string]any{"registered": registered})
 }
 
 func (h *Handler) passkeyRegisterBegin(w http.ResponseWriter, r *http.Request) {

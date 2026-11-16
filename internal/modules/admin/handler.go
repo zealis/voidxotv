@@ -28,6 +28,8 @@ type StoreResolver interface {
 // RegisterRoutes mounts all后台 endpoints under /api/v1/admin/.
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/admin/auth/login", h.login)
+	// 登录页探针：没有后台通行密钥时不展示入口。
+	mux.HandleFunc("GET /api/v1/admin/auth/passkey/available", h.adminPasskeyAvailable)
 	// 后台通行密钥：密码 + TOTP 之外，也可用 Passkey 登录与管理自己的密钥。
 	mux.HandleFunc("POST /api/v1/admin/auth/passkey/login/begin", h.adminPasskeyLoginBegin)
 	mux.HandleFunc("POST /api/v1/admin/auth/passkey/login/finish", h.adminPasskeyLoginFinish)

@@ -24,6 +24,7 @@ var (
 	ErrAdminPasskeyNotFound = errors.New("通行密钥不存在")
 	ErrAdminPasskeyInvalid  = errors.New("通行密钥验证失败")
 	ErrAdminPasskeyDisabled = errors.New("后台通行密钥暂不可用")
+	ErrAdminPasskeyEmpty    = errors.New("还没有添加后台通行密钥")
 )
 
 type adminPasskeyUser struct {
@@ -146,6 +147,39 @@ func (r *Repository) hasAdminPasskey(ctx context.Context, adminID int64) bool {
 	return exists
 }
 
+// AnyAdminPasskey 只回答「后台有没有登记过通行密钥」，
+// 供登录页决定是否展示「使用通行密钥登录」入口。
+func (r *Repository) AnyAdminPasskey(ctx context.Context) bool {
+	var exists bool
+	if err := r.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM admin_passkeys)`).Scan(&exists); err != nil {
+		return false
+	}
+	return exists
+}
+
+// adminPasskeyDescriptors 取出后台已登记的全部凭证 ID，作为断言的 allowCredentials。
+// 未登录时不知道是哪位管理员，但同站点（同 RPID）下前台账号的密钥也会出现在系统选择器里，
+// 用户选错就只会得到「验证失败」。只列后台凭证能让浏览器直接过滤掉前台密钥。
+func (r *Repository) adminPasskeyDescriptors(ctx context.Context) ([]protocol.CredentialDescriptor, error) {
+	rows, err := r.db.Query(ctx, `SELECT credential_id FROM admin_passkeys ORDER BY id`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []protocol.CredentialDescriptor
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			return nil, err
+		}
+		items = append(items, protocol.CredentialDescriptor{
+			Type:         protocol.PublicKeyCredentialType,
+			CredentialID: protocol.URLEncodedBase64(raw),
+		})
+	}
+	return items, rows.Err()
+}
+
 func (r *Repository) touchAdminPasskey(ctx context.Context, credentialID []byte, credential webauthn.Credential) {
 	raw, err := json.Marshal(credential)
 	if err != nil {
@@ -247,11 +281,21 @@ func (h *Handler) adminBeginDiscoverable(ctx context.Context, kind string) (*pro
 	if err := h.requireAdminPasskey(); err != nil {
 		return nil, "", err
 	}
+	// 没有任何后台凭证时直接给出可操作提示，别发一个空 allowCredentials 让用户
+	// 在系统选择器里挑到前台账号的密钥、最后只看到「验证失败」。
+	descriptors, err := h.repo.adminPasskeyDescriptors(ctx)
+	if err != nil {
+		return nil, "", err
+	}
+	if len(descriptors) == 0 {
+		return nil, "", ErrAdminPasskeyEmpty
+	}
 	assertion, session, err := h.passkey.BeginDiscoverableLogin(
 		webauthn.WithUserVerification(protocol.VerificationRequired))
 	if err != nil {
 		return nil, "", err
 	}
+	assertion.Response.AllowedCredentials = descriptors
 	token, err := h.saveAdminCeremony(ctx, kind, session)
 	return assertion, token, err
 }
@@ -326,6 +370,9 @@ func (h *Handler) writeAdminPasskeyError(w http.ResponseWriter, r *http.Request,
 	switch {
 	case errors.Is(err, ErrAdminPasskeyDisabled):
 		code, message, status = "passkey_unavailable", "后台通行密钥暂不可用", http.StatusServiceUnavailable
+	case errors.Is(err, ErrAdminPasskeyEmpty):
+		code, message, status = "passkey_not_registered",
+			"还没有后台通行密钥，请先用密码登录，在系统设置的通行密钥区添加", http.StatusBadRequest
 	case errors.Is(err, ErrAdminPasskeyNotFound):
 		code, message, status = "not_found", "通行密钥不存在", http.StatusNotFound
 	case errors.Is(err, ErrBadLogin):
@@ -335,6 +382,16 @@ func (h *Handler) writeAdminPasskeyError(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	httpserver.Error(w, status, code, message, httpserver.RequestIDFromContext(r.Context()))
+}
+
+// adminPasskeyAvailable 是公开探针：没有后台密钥时登录页不该显示通行密钥入口，
+// 否则用户点下去只会看到「验证失败」。
+func (h *Handler) adminPasskeyAvailable(w http.ResponseWriter, r *http.Request) {
+	registered := false
+	if h.passkey != nil {
+		registered = h.repo.AnyAdminPasskey(r.Context())
+	}
+	httpserver.JSON(w, http.StatusOK, map[string]any{"registered": registered})
 }
 
 func (h *Handler) adminPasskeyBegin(w http.ResponseWriter, r *http.Request) {

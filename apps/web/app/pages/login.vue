@@ -16,8 +16,11 @@ const REMEMBER_KEY = 'yj_passkey_account'
 const REMEMBER_DAYS = 30
 interface RememberedAccount { email: string; at: number }
 const remembered = ref<RememberedAccount | null>(null)
+// 默认先显示密码表单：只有「记住过账号 + 站点确实有凭证」才切到通行密钥入口。
 const showPassword = ref(true)
 const passkeyBusy = ref(false)
+// 站点还没有任何前台通行密钥时不显示入口，避免点下去只得到「验证失败」。
+const passkeyAvailable = ref(false)
 const passkey = usePasskey()
 
 function readRemembered() {
@@ -59,9 +62,12 @@ async function loginWithPasskey() {
   }
 }
 
-onMounted(() => {
+onMounted(async () => {
   remembered.value = readRemembered()
-  showPassword.value = !remembered.value
+  if (remembered.value && passkey.supported) {
+    passkeyAvailable.value = await passkey.available()
+  }
+  showPassword.value = !(remembered.value && passkeyAvailable.value)
 })
 const route = useRoute()
 
@@ -159,7 +165,10 @@ async function submit() {
       </p>
 
       <!-- 30 天内回来：只需通行密钥；随时可以切换成其它账号。 -->
-      <div v-if="remembered && !showPassword && !totpChallenge && passkey.supported" class="passkey-entry">
+      <div
+        v-if="remembered && !showPassword && !totpChallenge && passkey.supported && passkeyAvailable"
+        class="passkey-entry"
+      >
         <button class="primary" type="button" :disabled="passkeyBusy" @click="loginWithPasskey">
           {{ passkeyBusy ? '验证中…' : '使用通行密钥登录' }}
         </button>

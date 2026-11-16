@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/go-webauthn/webauthn/protocol"
 	"github.com/go-webauthn/webauthn/webauthn"
 	"github.com/jackc/pgx/v5"
 
@@ -149,6 +150,42 @@ func (r *Repository) RenamePasskey(ctx context.Context, userID, id int64, name s
 		return ErrPasskeyNotFound
 	}
 	return nil
+}
+
+// AnyPasskey 只回答「站点上有没有任何前台凭证」，供登录页控制入口显示。
+func (r *Repository) AnyPasskey(ctx context.Context) bool {
+	var exists bool
+	if err := r.db.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM user_passkeys)`).Scan(&exists); err != nil {
+		return false
+	}
+	return exists
+}
+
+// PasskeyDescriptors 返回最近使用的凭证 ID（最多 limit 条）与全表总数。
+// 总数用来判断能否安全地只发这个列表；超出上限就回退可发现登录。
+func (r *Repository) PasskeyDescriptors(ctx context.Context, limit int) ([]protocol.CredentialDescriptor, int, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT credential_id, count(*) OVER ()::int AS total
+		FROM user_passkeys
+		ORDER BY COALESCE(last_used_at, created_at) DESC, id DESC
+		LIMIT $1`, limit)
+	if err != nil {
+		return nil, 0, err
+	}
+	defer rows.Close()
+	var items []protocol.CredentialDescriptor
+	total := 0
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw, &total); err != nil {
+			return nil, 0, err
+		}
+		items = append(items, protocol.CredentialDescriptor{
+			Type:         protocol.PublicKeyCredentialType,
+			CredentialID: protocol.URLEncodedBase64(raw),
+		})
+	}
+	return items, total, rows.Err()
 }
 
 func (r *Repository) DeletePasskey(ctx context.Context, userID, id int64) error {

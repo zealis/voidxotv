@@ -16,8 +16,12 @@ const REMEMBER_KEY = 'yj_admin_passkey_account'
 const REMEMBER_DAYS = 30
 const adminPasskey = useAdminPasskey()
 const remembered = ref('')
+// 默认先显示密码表单：只有「记住过账号 + 后台确实有密钥」才切到通行密钥入口，
+// 否则（比如密钥刚被删）会既没有入口也没有表单。
 const showPassword = ref(true)
 const passkeyBusy = ref(false)
+// 后台还没登记过任何通行密钥时不显示入口，避免用户点下去只看到「验证失败」。
+const passkeyAvailable = ref(false)
 
 function readRemembered(): string {
   if (!import.meta.client) return ''
@@ -36,9 +40,12 @@ function remember(emailValue: string) {
   localStorage.setItem(REMEMBER_KEY, JSON.stringify({ email: emailValue, at: Date.now() }))
 }
 
-onMounted(() => {
+onMounted(async () => {
   remembered.value = readRemembered()
-  showPassword.value = !remembered.value
+  if (remembered.value && adminPasskey.supported) {
+    passkeyAvailable.value = await adminPasskey.available()
+  }
+  showPassword.value = !(remembered.value && passkeyAvailable.value)
 })
 
 function switchAccount() {
@@ -102,7 +109,7 @@ async function submit() {
 
       <ElAlert v-if="error" :title="error" type="error" :closable="false" show-icon />
 
-      <div v-if="remembered && !showPassword && adminPasskey.supported" class="passkey-entry">
+      <div v-if="remembered && !showPassword && adminPasskey.supported && passkeyAvailable" class="passkey-entry">
         <p class="passkey-who">继续使用 {{ remembered }}</p>
         <ElButton type="primary" class="submit" :loading="passkeyBusy" @click="loginWithPasskey">
           使用通行密钥登录

@@ -39,6 +39,30 @@
 
 <!-- 下次改动写在这里；发布时由 bump-version.mjs 提升为正式版本条目。 -->
 
+## [0.39.5] - 2026-11-16
+
+### 修复
+
+- **后台登录用通行密钥一直「验证失败」**：前后台通行密钥共用同一站点（同 RPID），
+  后台登录的 `login/begin` 没带 `allowCredentials`，系统选择器会把前台账号的密钥也列出来；
+  用户选中前台那把后服务端在 `admin_passkeys` 里查不到，只返回通用 400。
+  - `internal/modules/admin/passkey.go`：新增 `adminPasskeyDescriptors`，把后台全部
+    凭证 ID 填进断言的 `allowCredentials`，浏览器只会列后台密钥；后台还没登记过密钥时
+    直接返回 400 `passkey_not_registered`「还没有后台通行密钥，请先用密码登录，在系统设置
+    的通行密钥区添加」，不再发空列表让用户盲选。
+  - `internal/modules/auth/passkey_service.go` / `passkey_repository.go`：前台同样按
+    `PasskeyDescriptors` 填列表（最多 200 条，超出自动回退可发现登录，避免漏掉老凭证）；
+    空表返回 `passkey_not_registered`「还没有绑定通行密钥，请用密码登录后在设置里添加」。
+  - 新增公开探针 `GET /api/v1/auth/passkey/available` 与
+    `GET /api/v1/admin/auth/passkey/available`，登录页据此决定是否展示通行密钥入口。
+- **记住账号但密钥已被删除时登录页空白**：`showPassword` 初值是 `!remembered`，
+  通行密钥入口又因没有密钥不渲染，结果邮箱 / 密码表单也不显示。改为默认显示密码表单，
+  只有「记住过账号 + 后端确认有凭证」才切到通行密钥入口；前台 `login.vue` 与后台
+  `AdminLogin.vue` 同步。
+  - 回归：`.tools/headless-test/m106-passkey-allowlist.js` 13 项全过（空表提示、
+    前后台列表互不串台、注册后只列本域凭证）；`m103` 9 项、`m102` 11 项、`m105` 10 项保持全过。
+    后台回归脚本不再 `DELETE FROM admin_passkeys` 整表清理，只删本次新增的 id。
+
 ## [0.39.4] - 2026-11-16
 
 ### 改进

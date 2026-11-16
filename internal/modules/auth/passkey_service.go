@@ -20,12 +20,18 @@ var (
 	ErrPasskeyNotFound = errors.New("通行密钥不存在")
 	ErrPasskeyDisabled = errors.New("通行密钥暂不可用")
 	ErrPasskeyInvalid  = errors.New("通行密钥验证失败")
+	// ErrPasskeyNotRegistered 站点上还没有任何前台凭证：给可操作提示，
+	// 而不是发一个空的 allowCredentials 让用户对着系统选择器发呆。
+	ErrPasskeyNotRegistered = errors.New("还没有绑定通行密钥")
 )
 
 const (
 	ceremonyRegister = "register"
 	ceremonyLogin    = "login"
 	ceremonyStepUp   = "stepup"
+	// passkeyAllowListMax 是允许列进 allowCredentials 的凭证上限，
+	// 超过就回退可发现登录，保证任何已绑定用户都不会被列表漏掉。
+	passkeyAllowListMax = 200
 )
 
 // NewPasskeyWebAuthn 用站点公开地址推导 RPID / Origin：
@@ -155,10 +161,23 @@ func (s *Service) beginPasskeyLogin(ctx context.Context, kind string) (*protocol
 	if err := s.requirePasskey(); err != nil {
 		return nil, "", err
 	}
+	// 同站点下后台账号的密钥也会出现在系统选择器里，选错只会得到「验证失败」。
+	// 前台凭证总数在阈值内时用 allowCredentials 精确列出来；超出阈值则回退
+	// 可发现登录（不填列表），避免把老用户的凭证漏在列表外导致无法登录。
+	descriptors, total, err := s.repo.PasskeyDescriptors(ctx, passkeyAllowListMax)
+	if err != nil {
+		return nil, "", err
+	}
+	if total == 0 {
+		return nil, "", ErrPasskeyNotRegistered
+	}
 	assertion, session, err := s.passkey.BeginDiscoverableLogin(
 		webauthn.WithUserVerification(protocol.VerificationRequired))
 	if err != nil {
 		return nil, "", err
+	}
+	if total <= passkeyAllowListMax {
+		assertion.Response.AllowedCredentials = descriptors
 	}
 	token, err := s.saveCeremony(ctx, kind, session)
 	return assertion, token, err

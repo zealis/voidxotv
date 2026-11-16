@@ -52,6 +52,8 @@ func (h *Handler) cookieName() string {
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/auth/register", h.register)
 	mux.HandleFunc("POST /api/v1/auth/login", h.login)
+	// 登录页探针：站点还没有前台通行密钥时不展示入口。
+	mux.HandleFunc("GET /api/v1/auth/passkey/available", h.passkeyAvailable)
 	// 两步验证：密码正确先拿一次性挑战，动态码 / 恢复码通过后才发会话 Cookie。
 	mux.HandleFunc("POST /api/v1/auth/totp/verify", h.verifyTOTPLogin)
 	// 通行密钥：可发现凭证一键登录，也可在敏感操作中代替密码 step-up。
