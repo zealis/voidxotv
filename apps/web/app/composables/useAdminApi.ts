@@ -145,6 +145,7 @@ interface RequestOptions {
   method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'
   body?: unknown
   csrf?: boolean
+  stepUpToken?: string
 }
 
 export function useAdminApi() {
@@ -157,6 +158,7 @@ export function useAdminApi() {
     if (options.csrf && session.value?.csrf_token) {
       headers['X-CSRF-Token'] = session.value.csrf_token
     }
+    if (options.stepUpToken) headers['X-Step-Up-Token'] = options.stepUpToken
     const send = (extra: Record<string, string> = {}) => $fetch<{ data: T }>(path, {
       method: options.method || 'GET',
       body: options.body as Record<string, unknown> | undefined,

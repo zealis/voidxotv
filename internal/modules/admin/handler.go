@@ -216,9 +216,15 @@ func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
 	principal, _ := principalFrom(r.Context())
+	// has_totp 供二次确认弹窗决定是否直接显示动态码输入框。
+	hasTOTP := false
+	if creds, err := h.repo.AdminCredentials(r.Context(), principal.AdminID); err == nil {
+		hasTOTP = creds.TOTPSecret != ""
+	}
 	httpserver.JSON(w, http.StatusOK, map[string]any{
 		"id": principal.AdminID, "email": principal.Email, "role": principal.Role,
 		"permissions": permissionsFor(principal.Role), "csrf_token": principal.CSRF,
+		"has_totp": hasTOTP,
 	})
 }
 

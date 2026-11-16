@@ -6,9 +6,11 @@ import (
 	"encoding/base64"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/yejie/voidxotv/internal/platform/httpserver"
+	"github.com/yejie/voidxotv/internal/platform/totp"
 )
 
 // 敏感操作（删除作品 / 评论 / 图片 / 头像）的二次确认：
@@ -79,6 +81,8 @@ func (h *Handler) stepUp(w http.ResponseWriter, r *http.Request) {
 	}
 	var request struct {
 		Password string `json:"password"`
+		// 开启了 TOTP 的账号必须再输入动态码：只凭密码换 step-up 等于绕过第二因子。
+		TOTPCode string `json:"totp_code"`
 	}
 	if err := httpserver.DecodeJSON(r, &request); err != nil {
 		httpserver.Error(w, http.StatusBadRequest, "invalid_json", "请求体不合法",
@@ -96,6 +100,21 @@ func (h *Handler) stepUp(w http.ResponseWriter, r *http.Request) {
 		httpserver.Error(w, http.StatusUnauthorized, "invalid_credentials", "密码不正确",
 			httpserver.RequestIDFromContext(r.Context()))
 		return
+	}
+	secret, err := h.svc.repo.TOTPSecret(r.Context(), principal.UserID)
+	if err != nil {
+		h.log.Error("step-up totp lookup failed", "error", err)
+		httpserver.Error(w, http.StatusInternalServerError, "internal_error", "操作失败",
+			httpserver.RequestIDFromContext(r.Context()))
+		return
+	}
+	if secret != "" {
+		code := strings.TrimSpace(request.TOTPCode)
+		if !totp.Validate(secret, code, time.Now()) {
+			httpserver.Error(w, http.StatusUnauthorized, "totp_required", "请输入动态验证码",
+				httpserver.RequestIDFromContext(r.Context()))
+			return
+		}
 	}
 	token, ttl, err := h.svc.IssueStepUp(r.Context(), principal.UserID)
 	if err != nil {

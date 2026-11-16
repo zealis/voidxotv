@@ -38,8 +38,8 @@ type passkeyResponse struct {
 }
 
 func (h *Handler) passkeyRegisterBegin(w http.ResponseWriter, r *http.Request) {
-	// 不要求 step-up：用户刚用密码登录，且 create() 必须在点击手势里调用，
-	// 中途插密码弹窗会让 Safari 拒绝验证器。改名 / 删除仍要 step-up。
+	// begin 不校验 step-up：create() 必须在点击手势里调用，先弹确认框会让
+	// Safari 拒绝验证器。真正落库的 finish 要求 step-up，没有令牌存不进去。
 	principal, _ := PrincipalFromContext(r.Context())
 	creation, token, err := h.svc.BeginPasskeyRegister(r.Context(), principal.UserID)
 	if err != nil {
@@ -52,6 +52,9 @@ func (h *Handler) passkeyRegisterBegin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) passkeyRegisterFinish(w http.ResponseWriter, r *http.Request) {
+	if !h.RequireStepUp(w, r) {
+		return
+	}
 	var request passkeyResponse
 	if err := httpserver.DecodeJSON(r, &request); err != nil {
 		h.writeError(w, r, err)

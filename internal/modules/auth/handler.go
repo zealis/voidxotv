@@ -225,9 +225,13 @@ func (h *Handler) me(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		hasPasskey = false
 	}
+	state, err := h.svc.repo.TOTPState(r.Context(), principal.UserID)
+	if err != nil {
+		state.Enabled = false
+	}
 	httpserver.JSON(w, http.StatusOK, map[string]any{
 		"user_id": principal.UserID, "handle": principal.Handle,
-		"roles": principal.Roles, "has_passkey": hasPasskey,
+		"roles": principal.Roles, "has_passkey": hasPasskey, "has_totp": state.Enabled,
 	})
 }
 

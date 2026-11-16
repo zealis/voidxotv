@@ -61,10 +61,13 @@ export function usePasskey() {
     const options = await api<PasskeyOption>('/api/v1/auth/passkey/register/begin', {
       method: 'POST',
     })
+    // 先在点击手势里完成设备验证，再补一次身份确认，最后才落库。
     const credential = await createCredential(options)
+    const stepUpToken = await useStepUp().ensure('user', '添加通行密钥前需要确认身份')
+    if (!stepUpToken) throw new Error('已取消身份确认')
     const result = await api<{ passkey: { id: number; name: string } }>(
       '/api/v1/auth/passkey/register/finish', {
-        method: 'POST',
+        method: 'POST', stepUpToken,
         body: { token: options.challenge_token, response: serializeCredential(credential) },
       })
     return result.passkey
@@ -107,9 +110,11 @@ export function useAdminPasskey() {
       method: 'POST', csrf: true,
     })
     const credential = await createCredential(options)
+    const stepUpToken = await useStepUp().ensure('admin', '添加通行密钥前需要确认身份')
+    if (!stepUpToken) throw new Error('已取消身份确认')
     const result = await request<{ passkey: { id: number; name: string } }>(
       '/api/v1/admin/auth/passkey/register/finish', {
-        method: 'POST', csrf: true,
+        method: 'POST', csrf: true, stepUpToken,
         body: { token: options.challenge_token, response: serializeCredential(credential) },
       })
     return result.passkey

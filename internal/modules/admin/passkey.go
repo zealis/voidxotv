@@ -355,6 +355,9 @@ func (h *Handler) adminPasskeyBegin(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) adminPasskeyFinish(w http.ResponseWriter, r *http.Request) {
+	if !h.requireStepUp(w, r) {
+		return
+	}
 	var request adminPasskeyRequest
 	if err := httpserver.DecodeJSON(r, &request); err != nil {
 		h.writeError(w, r, err)

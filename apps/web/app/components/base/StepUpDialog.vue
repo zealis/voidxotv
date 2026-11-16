@@ -26,11 +26,17 @@ watch(() => state.value.open, async (open) => {
     // 通行密钥可以代替重新输密码，只有确实绑定过才给这个入口。
     if (state.value.scope === 'admin') {
       const { request } = useAdminApi()
-      const result = await request<{ has_passkey?: boolean }>('/api/v1/admin/auth/passkey/has')
+      const [result, me] = await Promise.all([
+        request<{ has_passkey?: boolean }>('/api/v1/admin/auth/passkey/has'),
+        request<{ has_totp?: boolean }>('/api/v1/admin/auth/me').catch(() => null),
+      ])
       hasPasskey.value = !!result?.has_passkey
+      needTotp.value = !!me?.has_totp
     } else {
-      const me = await api<{ has_passkey?: boolean }>('/api/v1/auth/me')
+      const me = await api<{ has_passkey?: boolean; has_totp?: boolean }>('/api/v1/auth/me')
       hasPasskey.value = !!me?.has_passkey
+      // 开启了两步验证的账号，step-up 只输密码等于绕过第二因子。
+      needTotp.value = !!me?.has_totp
     }
   } catch { /* 读不到就只显示密码确认 */ }
 })
@@ -85,7 +91,7 @@ async function submit() {
     } else {
       const data = await api<{ token: string; expires_in: number }>(
         '/api/v1/auth/step-up',
-        { method: 'POST', body: { password: password.value } },
+        { method: 'POST', body: { password: password.value, totp_code: totp.value.trim() || undefined } },
       )
       succeed(scope, data.token, data.expires_in)
     }

@@ -21,6 +21,8 @@ type RequestOptions = {
   headers?: Record<string, string>
   /** 公开写接口（登录 / 通行密钥验证）尚未建立会话，不能去取 CSRF token。 */
   csrf?: false
+  /** 已拿到的二次确认令牌：通行密钥注册这类链路需要连续两次请求都带上。 */
+  stepUpToken?: string
 }
 
 type Envelope<T> = { data?: T; error?: ApiFailure }
@@ -49,6 +51,7 @@ export function useApi() {
     if (isWrite && !unauthenticated) {
       headers['X-CSRF-Token'] = await ensureCsrf()
     }
+    if (options.stepUpToken) headers['X-Step-Up-Token'] = options.stepUpToken
     if (options.body !== undefined) {
       headers['Content-Type'] = 'application/json'
     }

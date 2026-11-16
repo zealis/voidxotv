@@ -39,6 +39,15 @@ func (r *Repository) TOTPByAccount(ctx context.Context, account string) (int64, 
 	return userID, secret, nil
 }
 
+// TOTPSecret 供登录 / step-up 判断账号是否开启了两步验证。
+func (r *Repository) TOTPSecret(ctx context.Context, userID int64) (string, error) {
+	var secret string
+	if err := r.db.QueryRow(ctx, `SELECT totp_secret FROM users WHERE id = $1`, userID).Scan(&secret); err != nil {
+		return "", err
+	}
+	return secret, nil
+}
+
 func (r *Repository) TOTPState(ctx context.Context, userID int64) (TOTPState, error) {
 	var state TOTPState
 	err := r.db.QueryRow(ctx, `

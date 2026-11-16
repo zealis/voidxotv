@@ -39,6 +39,22 @@
 
 <!-- 下次改动写在这里；发布时由 bump-version.mjs 提升为正式版本条目。 -->
 
+## [0.39.3] - 2026-11-16
+
+### 安全维护
+
+- **前后台添加通行密钥都要求二次确认**：新增一把能登录的钥匙属于敏感操作。
+  - 前端流程改为「点击 → 设备验证（create）→ 身份确认弹窗 → finish 落库」，
+    这样 `create()` 仍在用户手势里（Safari 要求），而 `register/finish` 无
+    step-up 令牌一律 403；`register/begin` 只发一次性 challenge，不落库。
+  - 前台 step-up 现在对**开启 TOTP 的账号要求动态码**：`POST /api/v1/auth/step-up`
+    接受 `totp_code`，缺码返回 `totp_required`，防止只凭密码绕过第二因子。
+  - `/api/v1/auth/me` 与 `/api/v1/admin/auth/me` 下发 `has_totp`，
+    `StepUpDialog` 直接显示动态码输入框；弹窗仍提供「用通行密钥确认」作为替代。
+  - `useApi` / `useAdminApi` 支持显式 `stepUpToken`，供注册链路连续两次请求复用。
+  - `.tools/headless-test/m105-passkey-stepup.js`：8 项全过（普通账号密码确认、
+    TOTP 账号缺码被拒、finish 无令牌 403）；m102 / m103 分别 11 / 8 项保持全过。
+
 ## [0.39.2] - 2026-11-16
 
 ### 改进
