@@ -25,7 +25,12 @@ watch(() => [props.value, props.size], render)
 </script>
 
 <template>
-  <div class="qr-wrap" :style="{ width: `${props.size}px`, height: `${props.size}px` }">
+  <!-- 容器 = 图片 + 两侧 padding：border-box 下写死 size 会让 168px 的图溢出白底，
+       压住下面的说明文字。 -->
+  <div
+    class="qr-wrap"
+    :style="{ width: `${props.size + 16}px`, height: `${props.size + 16}px` }"
+  >
     <img v-if="src" class="qr" :src="src" :width="props.size" :height="props.size" alt="验证器二维码" />
     <span v-else class="qr-loading">二维码生成中…</span>
   </div>

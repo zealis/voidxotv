@@ -663,7 +663,7 @@ dd { margin: 0; font-size: 12px; color: #e4e4e7; word-break: break-all; }
   border-radius: 12px; background: rgba(255, 255, 255, 0.04);
 }
 .totp-scan { display: grid; justify-items: center; gap: 8px; }
-.totp-scan .sub { margin: 0; }
+.totp-scan .sub { margin: 0; max-width: 190px; text-align: center; line-height: 1.5; }
 .totp-enter { display: grid; gap: 14px; align-content: start; min-width: 240px; }
 .totp-setup .sub { margin: 0; }
 .totp-enter code { color: #a7f3d0; word-break: break-all; }
