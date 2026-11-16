@@ -220,7 +220,7 @@ async function submit() {
         <NuxtLink to="/reset-password">忘记密码？</NuxtLink>
       </p>
 
-      <footer>登录状态仅保存在本机，退出后即失效。</footer>
+      <footer>这台设备会记住上次登录的账号，随时可以切换。</footer>
     </section>
   </main>
 </template>

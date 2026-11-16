@@ -99,7 +99,9 @@ async function confirmSignOut() {
   } catch { /* 会话可能已经失效，照样当作已退出 */ }
   clearCsrf()
   signOutArmed.value = false
-  await navigateTo('/')
+  // 回登录页而不是首页：那里会直接给出「继续使用上一个账号 + 通行密钥」的入口，
+  // 与后台退出后的行为一致，用户不用再自己点「登录」。
+  await navigateTo('/login')
   signingOut.value = false
 }
 
