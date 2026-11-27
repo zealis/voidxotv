@@ -229,7 +229,58 @@ async function runSpamTest() {
   }
 }
 
-onMounted(() => { void load(); void loadSpam(); void loadCaptcha() })
+// SMTP 配置（Outbox 邮件发送）：DB 优先、env（YJ_SMTP_*）兜底；保存后 30 秒内生效。
+interface SMTPConfig {
+  host: string
+  port: number
+  username: string
+  password_set: boolean
+  from: string
+  source: string
+  configured: boolean
+}
+const smtp = reactive<SMTPConfig>({
+  host: '', port: 587, username: '', password_set: false, from: '', source: 'env', configured: false,
+})
+const smtpPassword = ref('')
+const smtpError = ref('')
+const smtpSaving = ref(false)
+
+async function loadSMTP() {
+  try {
+    const data = await request<{ config: SMTPConfig }>('/api/v1/admin/settings/smtp')
+    Object.assign(smtp, data.config)
+    smtpPassword.value = ''
+    smtpError.value = ''
+  } catch (cause) {
+    smtpError.value = adminReason(cause)
+  }
+}
+
+async function saveSMTP() {
+  if (smtpSaving.value) return
+  smtpSaving.value = true
+  smtpError.value = ''
+  try {
+    const data = await request<{ config: SMTPConfig }>('/api/v1/admin/settings/smtp', {
+      method: 'PUT', csrf: true,
+      body: {
+        host: smtp.host, port: smtp.port, username: smtp.username,
+        password: smtpPassword.value, from: smtp.from,
+      },
+    })
+    Object.assign(smtp, data.config)
+    smtpPassword.value = ''
+    ElMessage.success(smtp.configured ? '已保存，出站邮件将按此 SMTP 发送' : '已保存（当前信息不完整，邮件仍无法发送）')
+  } catch (cause) {
+    smtpError.value = adminReason(cause)
+    ElMessage.error(smtpError.value)
+  } finally {
+    smtpSaving.value = false
+  }
+}
+
+onMounted(() => { void load(); void loadSpam(); void loadCaptcha(); void loadSMTP() })
 </script>
 
 <template>
@@ -377,6 +428,53 @@ onMounted(() => { void load(); void loadSpam(); void loadCaptcha() })
       <div v-if="writable" class="actions">
         <ElButton type="primary" :loading="spamSaving" @click="saveSpam">保存</ElButton>
         <ElButton :disabled="spamSaving" @click="loadSpam">重新读取</ElButton>
+      </div>
+      <p v-else class="hint">当前角色只有查看权限。</p>
+    </div>
+
+    <div class="panel">
+      <div class="panel-head">
+        <strong>SMTP 邮件发送</strong>
+        <span class="state" :class="{ on: smtp.configured }">{{ smtp.configured ? '已配置' : '未配置（当前来源：' + smtp.source + '）' }}</span>
+      </div>
+
+      <p v-if="smtpError" class="error">{{ smtpError }}</p>
+
+      <div class="form">
+        <div class="two">
+          <div>
+            <label>SMTP 服务器</label>
+            <ElInput v-model="smtp.host" placeholder="如 smtp.example.com" autocomplete="off" :disabled="!writable" />
+          </div>
+          <div>
+            <label>端口</label>
+            <ElInput v-model.number="smtp.port" type="number" :min="1" :max="65535" :disabled="!writable" />
+          </div>
+        </div>
+
+        <label>发件人</label>
+        <ElInput v-model="smtp.from" placeholder="如 no-reply@example.com" :disabled="!writable" />
+
+        <label>用户名</label>
+        <ElInput v-model="smtp.username" placeholder="留空表示无需认证" autocomplete="off" :disabled="!writable" />
+
+        <label>密码</label>
+        <ElInput
+          v-model="smtpPassword" type="password" show-password
+          :placeholder="smtp.password_set ? '已配置（留空保持不变）' : 'SMTP 认证密码'" autocomplete="new-password" :disabled="!writable"
+        />
+
+        <label>说明</label>
+        <p class="smtp-hint">
+          邮件不落存储：系统通知邮件经此 SMTP 异步发送（Outbox）。此处留空时回落到
+          环境变量 YJ_SMTP_HOST / YJ_SMTP_PORT / YJ_SMTP_FROM；保存后约 30 秒内生效，
+          已失败的事件可在「Outbox 事件」里重试。
+        </p>
+      </div>
+
+      <div v-if="writable" class="actions">
+        <ElButton type="primary" :loading="smtpSaving" @click="saveSMTP">保存</ElButton>
+        <ElButton :disabled="smtpSaving" @click="loadSMTP">重新读取</ElButton>
       </div>
       <p v-else class="hint">当前角色只有查看权限。</p>
     </div>

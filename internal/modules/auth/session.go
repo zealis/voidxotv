@@ -144,6 +144,34 @@ func (s *SessionStore) Delete(ctx context.Context, token string) error {
 	return s.client.Del(ctx, sessionKey(token)).Err()
 }
 
+// Tokens 返回某用户当前仍在活跃索引里的会话令牌（可能含已过期的残留成员）。
+// 设备管理列表用：逐个 Get 过滤，配合 IdleRemaining 计算最近活跃时间。
+func (s *SessionStore) Tokens(ctx context.Context, userID int64) ([]string, error) {
+	return s.client.SMembers(ctx, userSessionsKey(userID)).Result()
+}
+
+// Revoke 单独吊销一个会话：删除会话本体并从用户索引里摘除。
+// 用于「退出其他登录设备」；全量吊销走 RevokeAll。
+func (s *SessionStore) Revoke(ctx context.Context, userID int64, token string) error {
+	if err := s.client.Del(ctx, sessionKey(token)).Err(); err != nil {
+		return fmt.Errorf("session revoke: %w", err)
+	}
+	return s.client.SRem(ctx, userSessionsKey(userID), token).Err()
+}
+
+// IdleRemaining 返回空闲窗口的剩余时间（Get 每次滑动空闲 TTL）。
+// 最近活跃时间 ≈ now - (空闲 TTL - 剩余)。
+func (s *SessionStore) IdleRemaining(ctx context.Context, token string) (time.Duration, error) {
+	d, err := s.client.TTL(ctx, sessionKey(token)).Result()
+	if err != nil {
+		return 0, err
+	}
+	if d < 0 {
+		return 0, ErrSessionNotFound
+	}
+	return d, nil
+}
+
 // IssueTOTPChallenge 密码校验通过后、二次验证码未通过前的一次性挑战令牌。
 // 只存 userID，不放权限信息；TTL 到或被消费即失效，不能拿来访问接口。
 func (s *SessionStore) IssueTOTPChallenge(ctx context.Context, userID int64) (string, error) {

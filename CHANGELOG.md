@@ -39,6 +39,46 @@
 
 <!-- 下次改动写在这里；发布时由 bump-version.mjs 提升为正式版本条目。 -->
 
+## [0.44.0] - 2026-11-16
+
+### 新增
+
+- **后台「功能开关」新增 SMTP 邮件发送配置**：Outbox 邮件此前只认环境变量
+  （YJ_SMTP_HOST/YJ_SMTP_FROM），未配置时 email.send 事件直接死信。现在 SMTP 参数
+  （服务器 / 端口 / 用户名 / 密码 / 发件人）可在后台「功能开关」页动态配置：
+  - 配置存 `system_settings` 的 `smtp.*`，**逐字段 DB 优先、缺项回落环境变量**；
+    密码留空表示保持原值（后台不回显）。
+  - 发送侧（Worker）每次发送前取当前配置（30 秒配置缓存；保存发生在 API 进程、
+    跨进程靠缓存窗口传播，保存后约 30 秒内生效），死信原因更新为指向后台配置入口。
+  - `internal/modules/email/config.go`（配置读写 + 30 秒缓存服务）、
+    `internal/modules/email/email.go`（Sender 改为按次取参）、
+    `internal/modules/admin/smtp_settings.go` + `handler.go`（GET/PUT
+    `/api/v1/admin/settings/smtp`，保存走 step-up 并写审计）、
+    `apps/web/app/components/admin/AdminFeatureFlags.vue`（SMTP 配置面板）。
+  - 验证：E2E——后台保存（step-up 链：通行密钥 / TOTP）→ smtp.* 5 行落库 → 重试
+    Outbox 死信事件，报错从「SMTP 未配置」变为真实拨号错误（Worker 已按新参数
+    smtp.example.com 拨号）；签名 GET 响应带 cache-control；go 门禁全过。
+    验收期间临时关闭的人机验证已恢复为 turnstile 原配置。
+
+## [0.43.0] - 2026-11-16
+
+### 新增
+
+- **设置新增登录设备管理：列出活跃会话，可退出其他在线设备**：
+  - 设置 → 账号组新增「登录设备管理」入口，进入独立子页（与设置页同一套视觉语言，
+    `settings/index.vue` + `settings/devices.vue` 平级路由，避免父子嵌套无出口的问题）。
+  - 列表口径对齐设计稿：「最近登录的设备」逐行展示设备名（UA 归纳：Windows 电脑 /
+    未知设备…）、`IP · 浏览器`（Google Chrome / 其他浏览器…）、登录时间；当前设备带
+    绿色「当前在线」标识排最前。
+  - 「退出设备」仅对其他在线设备开放（当前设备走原有「退出登录」）：确认弹窗后走
+    step-up 安全验证链（通行密钥 / 两步验证 / 密码，服务端 `RequireStepUp` 闸门），
+    成功后 Redis 会话删除 + `user_sessions` 审计行标记吊销，该设备需重新登录。
+  - `internal/modules/auth/{session,repository,service,handler,devices}.go`：
+    `GET /api/v1/auth/sessions`、`DELETE /api/v1/auth/sessions/{hash}`（hash 为令牌
+    哈希 hex，64 位 hex 校验；拒绝吊销当前会话）。
+  - 验证：多会话登录后列表齐全、当前标识正确；headless 走完整退出链（确认弹窗 →
+    step-up 密码验证 → 行消失），DB `revoked_at` 落库；typecheck / go build 过。
+
 ## [0.42.2] - 2026-11-16
 
 ### 修复

@@ -2,10 +2,12 @@ package auth
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"log/slog"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -17,6 +19,8 @@ import (
 )
 
 var (
+	// ErrCurrentSession：设备管理只能退出「其他」在线设备，当前设备走退出登录。
+	ErrCurrentSession     = errors.New("cannot revoke the current session")
 	ErrInvalidCredentials = errors.New("invalid credentials")
 	ErrWeakPassword       = errors.New("password too short")
 	ErrInvalidEmail       = errors.New("invalid email")
@@ -215,4 +219,80 @@ func (s *Service) Logout(ctx context.Context, principal Principal) error {
 		s.log.Warn("session revoke record failed", "error", err)
 	}
 	return nil
+}
+
+// SessionView 是设备管理列表的一行：令牌只出现为不可逆哈希（作为吊销句柄），
+// IP 与 User-Agent 来自 user_sessions 审计表，并归纳成设备 / 浏览器文案。
+type SessionView struct {
+	Hash      string    `json:"hash"`
+	Device    string    `json:"device"`
+	Browser   string    `json:"browser"`
+	IP        string    `json:"ip,omitempty"`
+	CreatedAt time.Time `json:"created_at"`
+	ExpiresAt time.Time `json:"expires_at"`
+	Current   bool      `json:"current"`
+}
+
+// Sessions 列出当前用户的活跃会话（设备管理）。
+// 顺手把索引里的残留成员（空闲过期 / 已吊销）清出集合。
+func (s *Service) Sessions(ctx context.Context, principal Principal) ([]SessionView, error) {
+	tokens, err := s.sessions.Tokens(ctx, principal.UserID)
+	if err != nil {
+		return nil, fmt.Errorf("list sessions: %w", err)
+	}
+	audits, err := s.repo.SessionAudits(ctx, principal.UserID)
+	if err != nil {
+		return nil, fmt.Errorf("session audits: %w", err)
+	}
+	currentHash := hex.EncodeToString(TokenHash(principal.SessionToken))
+	views := make([]SessionView, 0, len(tokens))
+	for _, token := range tokens {
+		record, _, err := s.sessions.Get(ctx, token)
+		if err != nil {
+			// 空闲过期 / 已吊销的残留成员：摘出索引，列表只展示活跃会话。
+			_ = s.sessions.Revoke(ctx, principal.UserID, token)
+			continue
+		}
+		hashHex := hex.EncodeToString(TokenHash(token))
+		device, browser := describeDevice(audits[hashHex].UserAgent)
+		views = append(views, SessionView{
+			Hash:      hashHex,
+			Device:    device,
+			Browser:   browser,
+			IP:        audits[hashHex].IP,
+			CreatedAt: record.CreatedAt,
+			ExpiresAt: record.AbsoluteExpiresAt,
+			Current:   hashHex == currentHash,
+		})
+	}
+	// 当前设备排最前，其余按登录时间倒序。
+	sort.Slice(views, func(i, j int) bool {
+		if views[i].Current != views[j].Current {
+			return views[i].Current
+		}
+		return views[i].CreatedAt.After(views[j].CreatedAt)
+	})
+	return views, nil
+}
+
+// RevokeSession 退出其他登录设备：按哈希指名吊销。
+// 当前会话不能用这个接口退出——当前设备走「退出登录」。
+func (s *Service) RevokeSession(ctx context.Context, principal Principal, hashHex string) error {
+	if hashHex == hex.EncodeToString(TokenHash(principal.SessionToken)) {
+		return ErrCurrentSession
+	}
+	tokens, err := s.sessions.Tokens(ctx, principal.UserID)
+	if err != nil {
+		return fmt.Errorf("revoke session: %w", err)
+	}
+	for _, token := range tokens {
+		if hex.EncodeToString(TokenHash(token)) != hashHex {
+			continue
+		}
+		if err := s.sessions.Revoke(ctx, principal.UserID, token); err != nil {
+			return fmt.Errorf("revoke session: %w", err)
+		}
+		return s.repo.RevokeSessionByHash(ctx, hashHex)
+	}
+	return ErrSessionNotFound
 }

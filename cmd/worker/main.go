@@ -100,7 +100,9 @@ func run() error {
 
 	// 邮件投递（§11.7）：消费 outbox 里的 email.send，经自建 SMTP 发出；
 	// 未配置 SMTP 时事件直接进死信并留原因，不阻塞其他消费。
-	emailSender := email.NewSender(cfg)
+	// SMTP 参数从后台「功能开关」动态读取（DB 优先、env 兜底），保存后 30 秒内生效。
+	smtpSettings := email.NewSettingsService(db, cfg, log)
+	emailSender := email.NewSender(smtpSettings)
 	go email.NewRunner(db, emailSender, cfg, log).Run(ctx, 5*time.Second)
 
 	log.Info("worker started", "worker_id", cfg.WorkerID, "temp_dir", cfg.WorkerTempDir,

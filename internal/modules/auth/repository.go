@@ -2,6 +2,7 @@ package auth
 
 import (
 	"context"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"time"
@@ -106,6 +107,47 @@ func (r *Repository) RecordSession(ctx context.Context, userID int64, tokenHash 
 func (r *Repository) RevokeSession(ctx context.Context, tokenHash []byte) error {
 	_, err := r.db.Exec(ctx, `UPDATE user_sessions SET revoked_at = now() WHERE token_hash = $1`, tokenHash)
 	return err
+}
+
+// SessionAudit 是设备管理列表的审计补充：IP 与 User-Agent 只落库，会话记录里没有。
+type SessionAudit struct {
+	IP        string
+	UserAgent string
+}
+
+// SessionAudits 返回某用户未吊销会话的审计信息，key = 令牌哈希的 hex。
+func (r *Repository) SessionAudits(ctx context.Context, userID int64) (map[string]SessionAudit, error) {
+	rows, err := r.db.Query(ctx, `
+		SELECT encode(token_hash, 'hex'), COALESCE(ip_address::text, ''), COALESCE(user_agent, '')
+		FROM user_sessions
+		WHERE user_id = $1 AND revoked_at IS NULL`, userID)
+	if err != nil {
+		return nil, fmt.Errorf("session audits: %w", err)
+	}
+	defer rows.Close()
+	result := make(map[string]SessionAudit)
+	for rows.Next() {
+		var hex string
+		var audit SessionAudit
+		if err := rows.Scan(&hex, &audit.IP, &audit.UserAgent); err != nil {
+			return nil, fmt.Errorf("session audits scan: %w", err)
+		}
+		result[hex] = audit
+	}
+	return result, rows.Err()
+}
+
+// RevokeSessionByHash 按令牌哈希标记吊销（设备管理按哈希指名吊销单个会话）。
+func (r *Repository) RevokeSessionByHash(ctx context.Context, hashHex string) error {
+	decoded, err := hex.DecodeString(hashHex)
+	if err != nil {
+		return fmt.Errorf("session revoke decode: %w", err)
+	}
+	_, err = r.db.Exec(ctx, `UPDATE user_sessions SET revoked_at = now() WHERE token_hash = $1`, decoded)
+	if err != nil {
+		return fmt.Errorf("session revoke: %w", err)
+	}
+	return nil
 }
 
 func (r *Repository) RevokeAllSessions(ctx context.Context, userID int64) error {

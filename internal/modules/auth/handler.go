@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"net/http"
+	"regexp"
 	"time"
 
 	"github.com/yejie/voidxotv/internal/platform/avatar"
@@ -83,6 +84,10 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/me/totp/recovery",
 		h.RequireAuth(h.RequireCSRF(http.HandlerFunc(h.totpRecovery))))
 	mux.Handle("POST /api/v1/auth/logout", h.RequireAuth(h.RequireCSRF(http.HandlerFunc(h.logout))))
+	// 登录设备管理：列出活跃会话；退出其他设备要求 step-up（通行密钥 / 两步验证 / 密码链）。
+	mux.Handle("GET /api/v1/auth/sessions", h.RequireAuth(http.HandlerFunc(h.sessionList)))
+	mux.Handle("DELETE /api/v1/auth/sessions/{hash}",
+		h.RequireAuth(h.RequireCSRF(http.HandlerFunc(h.sessionRevoke))))
 	mux.Handle("GET /api/v1/auth/me", h.RequireAuth(http.HandlerFunc(h.me)))
 	mux.Handle("GET /api/v1/auth/csrf", h.RequireAuth(http.HandlerFunc(h.csrf)))
 	// 敏感操作二次确认：重新输入密码换 5 分钟令牌，删除类接口要求带上。
@@ -242,6 +247,49 @@ func (h *Handler) logout(w http.ResponseWriter, r *http.Request) {
 		Secure: h.cfg.CookieSecure, SameSite: http.SameSiteStrictMode, MaxAge: -1,
 	})
 	httpserver.JSON(w, http.StatusOK, map[string]string{"status": "logged_out"})
+}
+
+// sessionHashPattern 校验设备管理吊销句柄：必须是 64 位 hex（令牌哈希）。
+var sessionHashPattern = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// sessionList 登录设备管理列表：活跃会话 + 审计补充（IP / UA 归纳为设备与浏览器）。
+func (h *Handler) sessionList(w http.ResponseWriter, r *http.Request) {
+	principal, _ := PrincipalFromContext(r.Context())
+	sessions, err := h.svc.Sessions(r.Context(), principal)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	httpserver.JSON(w, http.StatusOK, sessions)
+}
+
+// sessionRevoke 退出其他登录设备：要求 step-up 确认（通行密钥 / 两步验证 / 密码链），
+// 且拒绝吊销当前会话——当前设备走「退出登录」。
+func (h *Handler) sessionRevoke(w http.ResponseWriter, r *http.Request) {
+	if !h.RequireStepUp(w, r) {
+		return
+	}
+	hash := r.PathValue("hash")
+	if !sessionHashPattern.MatchString(hash) {
+		httpserver.Error(w, http.StatusBadRequest, "invalid_id", "会话标识不合法",
+			httpserver.RequestIDFromContext(r.Context()))
+		return
+	}
+	principal, _ := PrincipalFromContext(r.Context())
+	if err := h.svc.RevokeSession(r.Context(), principal, hash); err != nil {
+		switch {
+		case errors.Is(err, ErrCurrentSession):
+			httpserver.Error(w, http.StatusBadRequest, "current_session", "当前设备请在「退出登录」里操作",
+				httpserver.RequestIDFromContext(r.Context()))
+		case errors.Is(err, ErrSessionNotFound):
+			httpserver.Error(w, http.StatusNotFound, "not_found", "会话不存在或已退出",
+				httpserver.RequestIDFromContext(r.Context()))
+		default:
+			h.writeError(w, r, err)
+		}
+		return
+	}
+	httpserver.JSON(w, http.StatusOK, map[string]bool{"ok": true})
 }
 
 func (h *Handler) me(w http.ResponseWriter, r *http.Request) {

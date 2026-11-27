@@ -28,26 +28,24 @@ type Message struct {
 }
 
 // Sender 用自建 SMTP 直发。STARTTLS（587）为主；无凭据时允许内网中继明文。
+// SMTP 参数不再锁死在启动时的环境变量：每次发送前从 SettingsService 取当前值
+// （后台「功能开关」可动态配置，DB 优先、env 兜底）。
 type Sender struct {
-	host     string
-	port     int
-	username string
-	password string
-	from     string
+	settings *SettingsService
 }
 
-func NewSender(cfg config.Config) *Sender {
-	return &Sender{
-		host: cfg.SMTPHost, port: cfg.SMTPPort,
-		username: cfg.SMTPUsername, password: cfg.SMTPPassword, from: cfg.SMTPFrom,
-	}
+func NewSender(settings *SettingsService) *Sender {
+	return &Sender{settings: settings}
 }
 
 // Configured 报告 SMTP 是否已配置；未配置时 Runner 会把事件直接送死信。
-func (s *Sender) Configured() bool { return s.host != "" && s.from != "" }
+func (s *Sender) Configured(ctx context.Context) bool {
+	return s.settings.Current(ctx).Configured()
+}
 
 func (s *Sender) Send(ctx context.Context, to, subject, body string) error {
-	addr := net.JoinHostPort(s.host, strconv.Itoa(s.port))
+	cfg := s.settings.Current(ctx)
+	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 	conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", addr)
 	if err != nil {
 		return fmt.Errorf("email: dial smtp: %w", err)
@@ -56,7 +54,7 @@ func (s *Sender) Send(ctx context.Context, to, subject, body string) error {
 	if ok {
 		_ = conn.SetDeadline(deadline)
 	}
-	client, err := smtp.NewClient(conn, s.host)
+	client, err := smtp.NewClient(conn, cfg.Host)
 	if err != nil {
 		_ = conn.Close()
 		return fmt.Errorf("email: smtp hello: %w", err)
@@ -65,19 +63,19 @@ func (s *Sender) Send(ctx context.Context, to, subject, body string) error {
 
 	// STARTTLS 优先：服务器声明支持就升级，明文只在无凭据的内网中继场景出现。
 	if ok, _ := client.Extension("STARTTLS"); ok {
-		if err := client.StartTLS(&tls.Config{ServerName: s.host}); err != nil {
+		if err := client.StartTLS(&tls.Config{ServerName: cfg.Host}); err != nil {
 			return fmt.Errorf("email: starttls: %w", err)
 		}
 	}
-	if s.username != "" {
-		auth := smtp.PlainAuth("", s.username, s.password, s.host)
+	if cfg.Username != "" {
+		auth := smtp.PlainAuth("", cfg.Username, cfg.Password, cfg.Host)
 		if ok, _ := client.Extension("AUTH"); ok {
 			if err := client.Auth(auth); err != nil {
 				return fmt.Errorf("email: auth: %w", err)
 			}
 		}
 	}
-	if err := client.Mail(s.from); err != nil {
+	if err := client.Mail(cfg.From); err != nil {
 		return fmt.Errorf("email: mail from: %w", err)
 	}
 	if err := client.Rcpt(to); err != nil {
@@ -87,7 +85,7 @@ func (s *Sender) Send(ctx context.Context, to, subject, body string) error {
 	if err != nil {
 		return fmt.Errorf("email: data: %w", err)
 	}
-	if _, err := writer.Write([]byte(message(s.from, to, subject, body))); err != nil {
+	if _, err := writer.Write([]byte(message(cfg.From, to, subject, body))); err != nil {
 		return fmt.Errorf("email: write: %w", err)
 	}
 	if err := writer.Close(); err != nil {
@@ -194,9 +192,9 @@ func (r *Runner) deliver(ctx context.Context, eventID int64, payload []byte) {
 		r.finish(ctx, eventID, "failed", "payload 无效或缺少收件人")
 		return
 	}
-	if !r.sender.Configured() {
+	if !r.sender.Configured(ctx) {
 		// SMTP 未配置：立即死信并留原因，避免事件无限积压（§11.7 死信告警口径）。
-		r.finish(ctx, eventID, "failed", "SMTP 未配置（YJ_SMTP_HOST/YJ_SMTP_FROM）")
+		r.finish(ctx, eventID, "failed", "SMTP 未配置：请在后台「功能开关」填写，或设置环境变量 YJ_SMTP_HOST/YJ_SMTP_FROM")
 		return
 	}
 	if err := r.sender.Send(ctx, msg.To, msg.Subject, msg.Body); err != nil {

@@ -25,6 +25,9 @@ type Repository struct{ db *pgxpool.Pool }
 
 func NewRepository(db *pgxpool.Pool) *Repository { return &Repository{db: db} }
 
+// DB 暴露连接池给模块内的跨表查询（如 SMTP 配置的读写）。
+func (r *Repository) DB() *pgxpool.Pool { return r.db }
+
 // ── 审计与账号 ────────────────────────────────────────────────────
 
 func (r *Repository) WriteAudit(ctx context.Context, adminID int64, role, action,

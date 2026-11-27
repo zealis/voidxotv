@@ -647,6 +647,15 @@ onBeforeUnmount(() => {
             </span>
           </li>
         </ul>
+        <div class="row">
+          <div class="label">
+            <strong>登录设备管理</strong>
+            <small>查看最近登录的设备，可退出其他在线设备</small>
+          </div>
+          <div class="control">
+            <button type="button" class="btn" @click="navigateTo('/settings/devices')">进入管理</button>
+          </div>
+        </div>
         <div class="foot">
           <button type="button" class="btn primary" :disabled="profileSaving" @click="saveProfile">
             {{ profileSaving ? '保存中…' : '保存资料' }}

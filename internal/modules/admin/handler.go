@@ -107,6 +107,11 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		h.wrap(PermSettingsRead, false, h.captchaConfig))
 	mux.Handle("PUT /api/v1/admin/settings/captcha",
 		h.wrap(PermSettingsWrite, true, h.updateCaptchaConfig))
+	// SMTP 配置（「功能开关」页）：发送侧在 Worker，保存后 30 秒配置缓存生效。
+	mux.Handle("GET /api/v1/admin/settings/smtp",
+		h.wrap(PermSettingsRead, false, h.smtpConfig))
+	mux.Handle("PUT /api/v1/admin/settings/smtp",
+		h.wrap(PermSettingsWrite, true, h.updateSMTPConfig))
 
 	// 账号与权限（§4.7）：只有超管能看/改，改完吊销目标会话强制重新登录。
 	mux.Handle("GET /api/v1/admin/accounts", h.wrap(PermAccountRead, false, h.accounts))
