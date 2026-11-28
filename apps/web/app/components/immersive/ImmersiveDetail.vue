@@ -4,6 +4,7 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError, errorMessage } from '~/composables/useApi'
 import { mergeDetailTags, type FeedItem } from '~/composables/useFeed'
+import { AsyncGuard } from '~/utils/asyncGuard'
 
 interface SEOPage {
   id: number
@@ -51,7 +52,7 @@ const { data: authorFeed } = await useAsyncData(
     // 只有视频详情才需要作者列表：图集详情不请求，少一次无用的 SSR 调用。
     if (!authorHandle.value || props.expectedType !== 'video') return null
     try {
-      const res = await $fetch<{ data: { profile: { handle: string }; items: FeedItem[] } }>(
+      const res = await $fetch<{ data: { profile: { handle: string }; items: FeedItem[]; next_cursor: number | string | null } }>(
         `/api/v1/creators/${encodeURIComponent(authorHandle.value)}`)
       return res.data
     } catch {
@@ -73,6 +74,7 @@ const scopedItems = computed<FeedItem[]>(() => {
 })
 const scopedStart = computed(() =>
   Math.max(0, scopedItems.value.findIndex((entry) => entry.slug === item.value?.slug)))
+const authorNextCursor = computed(() => authorFeed.value?.next_cursor ?? null)
 const scoped = computed(() => scopedItems.value.length > 0)
 
 
@@ -152,16 +154,27 @@ const player = useImmersivePlayer()
 // 可能已过期，原来的重试按钮一直拿旧地址反复失败。只自动重试一次，
 // 仍失败就把失败态留给界面，按钮也走同一条路径。
 let mediaRetried = false
+let detailActivation = 0
+const lifecycle = new AsyncGuard()
 async function reloadDetail() {
   if (!item.value) return
+  const slug = props.slug
+  const contentID = item.value.id
+  const ticket = lifecycle.begin()
+  if (ticket < 0) return
   try {
-    const fresh = await $fetch<{ data: FeedItem }>(`/api/v1/feed/${encodeURIComponent(props.slug)}`)
+    const fresh = await $fetch<{ data: FeedItem }>(`/api/v1/feed/${encodeURIComponent(slug)}`)
+    if (!lifecycle.isCurrent(ticket) || slug !== props.slug || item.value?.id !== contentID) return
     if (fresh?.data?.media) item.value.media = fresh.data.media
     item.value.tags = fresh.data.tags
     item.value.declarations = fresh.data.declarations
     await player.load(item.value)
   } catch { /* 保留失败态，重试按钮仍可再点 */ }
 }
+watch(() => props.slug, () => {
+  mediaRetried = false
+  detailActivation += 1
+})
 watch(() => player.state.failed, (failed) => {
   if (!failed || mediaRetried || item.value?.type !== 'video') return
   mediaRetried = true
@@ -326,6 +339,8 @@ onMounted(async () => {
 })
 
 onBeforeUnmount(() => {
+  lifecycle.dispose()
+  detailActivation += 1
   player.destroy()
   window.removeEventListener('keydown', onKeydown)
 })
@@ -340,7 +355,10 @@ onBeforeUnmount(() => {
     />
 
     <!-- 作者连播：从个人主页点进来的视频，上下滑动只在当前作者的作品之间切换。 -->
-    <AuthorSwipeFeed v-if="scoped" :items="scopedItems" :start-index="scopedStart" />
+    <AuthorSwipeFeed
+      v-if="scoped" :items="scopedItems" :start-index="scopedStart"
+      :author-handle="authorHandle" :next-cursor="authorNextCursor"
+    />
 
     <div v-else-if="error || !item" class="state">
       <h1>这条作品暂时看不到</h1>

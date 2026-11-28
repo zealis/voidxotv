@@ -11,16 +11,20 @@ import type { FeedItem } from '~/composables/useFeed'
 import type { MediaWindow } from '~/composables/useImmersivePlayer'
 import { ApiError, errorMessage } from '~/composables/useApi'
 import { mergeDetailTags } from '~/composables/useFeed'
+import { AsyncGuard } from '~/utils/asyncGuard'
 
 const props = defineProps<{
   /** 已排好序的作者视频列表（含当前条目）。 */
   items: FeedItem[]
   /** 进入时的条目下标（点进来的那一条）。 */
   startIndex: number
+  /** 作者连播分页：当前作者 handle 与下一页游标。 */
+  authorHandle: string
+  nextCursor: number | string | null
 }>()
 
 const { api } = useApi()
-const { detail, following, follow, avatar, caption, formatCount } = useFeed()
+const { detail, creator, following, follow, avatar, caption, formatCount } = useFeed()
 const { state, applyServer, setFollowing, toggleLike, toggleFavorite } = useInteractions()
 const { open: openAuthDialog } = useAuthDialog()
 const { preferences, load: loadPreferences } = usePreferences()
@@ -30,6 +34,9 @@ const player = useImmersivePlayer({
 })
 
 const feed = ref<FeedItem[]>([...props.items])
+const nextCursor = ref<number | string | null>(props.nextCursor)
+const loadingMore = ref(false)
+watch(() => props.nextCursor, (value) => { nextCursor.value = value })
 const current = ref(Math.min(Math.max(props.startIndex, 0), Math.max(props.items.length - 1, 0)))
 const currentItem = computed<FeedItem | null>(() => feed.value[current.value] || null)
 const reporter = useProgressReporter(player, () => (currentItem.value ? { id: currentItem.value.id, type: currentItem.value.type } : null))
@@ -45,6 +52,7 @@ const switching = ref(false)
 const chromeCollapsed = ref(true)
 let observer: IntersectionObserver | null = null
 let activation = 0
+const lifecycle = new AsyncGuard()
 let switchTimer: ReturnType<typeof setTimeout> | null = null
 let chromeTimer: ReturnType<typeof setTimeout> | null = null
 let toastTimer: ReturnType<typeof setTimeout> | null = null
@@ -162,9 +170,45 @@ async function activateCurrent() {
   const slot = root?.querySelector<HTMLElement>(`[data-feed-index="${current.value}"] .media-slot`)
   player.attach(slot || null)
   await player.load(active)
+  if (!lifecycle.isActive() || ticket !== activation) return
   void loadWatchlisted(active, ticket)
   player.prepare(feed.value, current.value, mediaWindow())
   preloadNeighbours()
+  if (current.value >= feed.value.length - 3) void loadMore()
+}
+
+function observeFeedItems() {
+  const root = scroller.value
+  if (!root || !observer) return
+  root.querySelectorAll('[data-feed-index]').forEach((element) => observer?.observe(element))
+}
+
+async function loadMore() {
+  if (loadingMore.value || nextCursor.value === null || !props.authorHandle || !lifecycle.isActive()) return
+  loadingMore.value = true
+  const handle = props.authorHandle
+  let emptyPages = 0
+  try {
+    while (nextCursor.value !== null && lifecycle.isActive() && props.authorHandle === handle) {
+      const data = await creator(handle, nextCursor.value, 24)
+      if (!lifecycle.isActive() || props.authorHandle !== handle) return
+      nextCursor.value = data.next_cursor
+      const seen = new Set(feed.value.map((item) => item.id))
+      const fresh = data.items.filter((item) => !seen.has(item.id))
+      if (fresh.length > 0) {
+        feed.value.push(...fresh)
+        emptyPages = 0
+        await nextTick()
+        observeFeedItems()
+      } else {
+        emptyPages += 1
+        if (emptyPages >= 3) break
+      }
+    }
+  } catch { /* 分页失败保留当前列表，下次接近末尾再重试 */ }
+  finally {
+    if (lifecycle.isActive()) loadingMore.value = false
+  }
 }
 
 function setupObserver() {
@@ -185,7 +229,7 @@ function setupObserver() {
       player.pause()
     }
   }, { root, threshold: [0, 0.5, 0.75, 0.9, 1] })
-  root.querySelectorAll('[data-feed-index]').forEach((element) => observer?.observe(element))
+  observeFeedItems()
 }
 
 // 方向键只负责把滚动位置推到目标条目，激活 / 预载 / 底栏收起都交给 observer。
@@ -298,27 +342,34 @@ function onReported() {
 }
 
 onMounted(async () => {
+  const mountTicket = lifecycle.begin()
+  window.addEventListener('keydown', onKeydown)
+  document.addEventListener('visibilitychange', onVisibility)
   await loadPreferences()
+  if (!lifecycle.isCurrent(mountTicket)) return
   player.setAutoplay(preferences.value.autoplay)
   // 先把滚动位置放到点进来的那条，再挂 observer，避免初始一帧被判定成第 0 条。
   const root = scroller.value
   if (root && current.value > 0) root.scrollTop = current.value * root.clientHeight
   await nextTick()
+  if (!lifecycle.isCurrent(mountTicket)) return
   for (const entry of feed.value) applyServer(entry.slug, !!entry.liked, !!entry.favorited)
   setupObserver()
   await activateCurrent()
+  if (!lifecycle.isCurrent(mountTicket)) return
   reporter.start()
   void hydrateFollows()
-  window.addEventListener('keydown', onKeydown)
-  document.addEventListener('visibilitychange', onVisibility)
 })
 
 onBeforeUnmount(() => {
+  lifecycle.dispose()
+  activation += 1
   observer?.disconnect()
   observer = null
   if (switchTimer) clearTimeout(switchTimer)
   if (chromeTimer) clearTimeout(chromeTimer)
   if (toastTimer) clearTimeout(toastTimer)
+  reporter.stop()
   player.destroy()
   window.removeEventListener('keydown', onKeydown)
   document.removeEventListener('visibilitychange', onVisibility)

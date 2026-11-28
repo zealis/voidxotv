@@ -331,11 +331,6 @@ async function restoreDraft() {
     }
     if (!draft) return
     draftId.value = draft.id
-    await loadDraftLabels(draft.id)
-    if (labelHydration.value === 'error') {
-      draftStatus.value = '自主声明读取失败，请重新加载后再保存或发布'
-      return
-    }
     // 去中心化草稿：进直链模式并自动重测一遍可访问性。
     if (draft.origin === 'external_direct') {
       mode.value = 'decentralized'
@@ -359,7 +354,10 @@ async function restoreDraft() {
       galleryRef.value?.hydrate(images.items || [])
     }
     if (mode.value === 'decentralized' && sourceLink.value.trim()) void probeLink()
-    draftStatus.value = statusText
+    await loadDraftLabels(draft.id)
+    draftStatus.value = labelHydration.value === 'error'
+      ? '自主声明读取失败，请重新加载后再保存或发布'
+      : statusText
   } catch { /* 没有草稿或暂不可用时保持空白编辑态 */ }
   finally {
     await nextTick()

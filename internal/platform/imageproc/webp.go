@@ -25,16 +25,28 @@ const (
 	// BackgroundMaxEdge 是个人主页背景的最长边上限：hero 最宽约 1280，1920 覆盖 2 倍屏。
 	BackgroundMaxEdge = 1920
 	backgroundQuality = 82
+	maxDecodedPixels  = 40_000_000
 )
+
+func validImageDimensions(width, height int) bool {
+	if width <= 0 || height <= 0 {
+		return false
+	}
+	return int64(width)*int64(height) <= maxDecodedPixels
+}
 
 // Decode 解码任意受支持的图片（png / jpeg / gif / webp）。
 func Decode(data []byte) (image.Image, bool) {
+	cfg, _, err := image.DecodeConfig(bytes.NewReader(data))
+	if err != nil || !validImageDimensions(cfg.Width, cfg.Height) {
+		return nil, false
+	}
 	src, _, err := image.Decode(bytes.NewReader(data))
 	if err != nil {
 		return nil, false
 	}
 	bounds := src.Bounds()
-	if bounds.Dx() <= 0 || bounds.Dy() <= 0 {
+	if !validImageDimensions(bounds.Dx(), bounds.Dy()) {
 		return nil, false
 	}
 	return src, true

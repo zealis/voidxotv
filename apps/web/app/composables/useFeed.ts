@@ -139,6 +139,16 @@ export function useFeed() {
     return api<FeedItem>(`/api/v1/feed/${encodeURIComponent(slug)}`)
   }
 
+  async function creator(handle: string, cursor: number | string = '', limit = 24): Promise<{
+    profile: { handle: string }
+    items: FeedItem[]
+    next_cursor: number | string | null
+  }> {
+    const params = new URLSearchParams({ limit: String(limit) })
+    if (cursor !== '') params.set('cursor', String(cursor))
+    return api(`/api/v1/creators/${encodeURIComponent(handle)}?${params.toString()}`)
+  }
+
   // 头像：只认用户自己上传 / 注册时生成的那一张。没有就返回空串，
   // 由 ActionRail 等组件回退到「昵称首字」占位——不再借用 /demo 演示照片，
   // 否则同一个用户会在视频页显示陌生人脸、在个人主页显示首字。
@@ -164,5 +174,5 @@ export function useFeed() {
     return String(value)
   }
 
-  return { list, detail, following, follow, followState, avatar, tags, caption, title, formatCount }
+  return { list, detail, creator, following, follow, followState, avatar, tags, caption, title, formatCount }
 }
