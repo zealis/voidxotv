@@ -42,20 +42,63 @@ func (r *Repository) Create(ctx context.Context, authorID int64, input CreateDra
 	}
 	const query = `INSERT INTO contents (slug, author_id, type, title, description, origin, source_url, duration_ms)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING ` + contentColumns
-	return r.scan(r.db.QueryRow(ctx, query, slug, authorID, input.Type, input.Title, input.Description,
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return Content{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	content, err := r.scan(tx.QueryRow(ctx, query, slug, authorID, input.Type, input.Title, input.Description,
 		input.Origin, input.SourceURL, input.DurationMS))
+	if err != nil {
+		return Content{}, err
+	}
+	if input.LabelSlug != nil {
+		if err := replaceLabels(ctx, tx, content.ID, labelSlugSlice(input.LabelSlug)); err != nil {
+			return Content{}, err
+		}
+	}
+	labels, err := labelsFor(ctx, tx, []int64{content.ID})
+	if err != nil {
+		return Content{}, err
+	}
+	content.Declarations = labels[content.ID]
+	if err := tx.Commit(ctx); err != nil {
+		return Content{}, err
+	}
+	return content, nil
 }
 
 func (r *Repository) UpdateDraft(ctx context.Context, contentID, authorID int64, input UpdateDraftInput) (Content, error) {
 	const query = `UPDATE contents SET title = $3, description = $4, visibility = $5, poi = $6::jsonb,
 		scheduled_at = $7
 		WHERE id = $1 AND author_id = $2 AND publish_state = 'draft' RETURNING ` + contentColumns
-	content, err := r.scan(r.db.QueryRow(ctx, query, contentID, authorID,
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return Content{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	content, err := r.scan(tx.QueryRow(ctx, query, contentID, authorID,
 		input.Title, input.Description, input.Visibility, jsonText(input.POI), input.ScheduledAt))
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Content{}, ErrNotFound
 	}
-	return content, err
+	if err != nil {
+		return Content{}, err
+	}
+	if input.LabelSlug != nil {
+		if err := replaceLabels(ctx, tx, contentID, labelSlugSlice(input.LabelSlug)); err != nil {
+			return Content{}, err
+		}
+	}
+	labels, err := labelsFor(ctx, tx, []int64{contentID})
+	if err != nil {
+		return Content{}, err
+	}
+	content.Declarations = labels[contentID]
+	if err := tx.Commit(ctx); err != nil {
+		return Content{}, err
+	}
+	return content, nil
 }
 
 // SetPublish changes only publish_state; review status remains orthogonal (开发技术规范 §6.1).
@@ -82,6 +125,16 @@ func (r *Repository) SetPublish(ctx context.Context, contentID, authorID int64, 
 	if err != nil {
 		return Content{}, err
 	}
+	if input.LabelSlug != nil {
+		if err := replaceLabels(ctx, tx, contentID, labelSlugSlice(input.LabelSlug)); err != nil {
+			return Content{}, err
+		}
+	}
+	labels, err := labelsFor(ctx, tx, []int64{contentID})
+	if err != nil {
+		return Content{}, err
+	}
+	content.Declarations = labels[contentID]
 	if state == "published" {
 		// Publishing and its Outbox event must commit atomically (开发技术规范 §7.5).
 		if _, err := tx.Exec(ctx, `
@@ -101,11 +154,29 @@ func (r *Repository) SetPublish(ctx context.Context, contentID, authorID int64, 
 }
 
 func (r *Repository) GetByID(ctx context.Context, id int64) (Content, error) {
-	return r.scan(r.db.QueryRow(ctx, `SELECT `+contentColumns+` FROM contents WHERE id = $1`, id))
+	content, err := r.scan(r.db.QueryRow(ctx, `SELECT `+contentColumns+` FROM contents WHERE id = $1`, id))
+	if err != nil {
+		return Content{}, err
+	}
+	labels, err := r.LabelsFor(ctx, []int64{id})
+	if err != nil {
+		return Content{}, err
+	}
+	content.Declarations = labels[id]
+	return content, nil
 }
 
 func (r *Repository) GetBySlug(ctx context.Context, slug string) (Content, error) {
-	return r.scan(r.db.QueryRow(ctx, `SELECT `+contentColumns+` FROM contents WHERE slug = $1`, slug))
+	content, err := r.scan(r.db.QueryRow(ctx, `SELECT `+contentColumns+` FROM contents WHERE slug = $1`, slug))
+	if err != nil {
+		return Content{}, err
+	}
+	labels, err := r.LabelsFor(ctx, []int64{content.ID})
+	if err != nil {
+		return Content{}, err
+	}
+	content.Declarations = labels[content.ID]
+	return content, nil
 }
 
 // state 为空时返回全部未删除作品；传 draft/published/scheduled 时只返回该状态，

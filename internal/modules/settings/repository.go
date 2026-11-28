@@ -76,10 +76,12 @@ func (r *Repository) Update(ctx context.Context, userID int64, patch Patch) (Set
 func (r *Repository) Profile(ctx context.Context, userID int64) (Profile, error) {
 	var profile Profile
 	err := r.db.QueryRow(ctx, `
-		SELECT handle, display_name, bio, email, COALESCE(avatar_key, ''), role = 'creator', created_at
+		SELECT handle, display_name, bio, email, COALESCE(avatar_key, ''), role = 'creator', created_at,
+		       background_preset, COALESCE(background_key, '')
 		FROM users WHERE id = $1`,
 		userID).Scan(&profile.Handle, &profile.DisplayName, &profile.Bio,
-		&profile.Email, &profile.AvatarKey, &profile.VerifiedCreator, &profile.CreatedAt)
+		&profile.Email, &profile.AvatarKey, &profile.VerifiedCreator, &profile.CreatedAt,
+		&profile.BackgroundPreset, &profile.BackgroundKey)
 	if err != nil {
 		return Profile{}, fmt.Errorf("settings: profile: %w", err)
 	}
@@ -94,11 +96,55 @@ func (r *Repository) UpdateProfile(ctx context.Context, userID int64, displayNam
 		    bio = COALESCE($3::text, bio),
 		    updated_at = now()
 		WHERE id = $1
-		RETURNING handle, display_name, bio, email, COALESCE(avatar_key, ''), created_at`,
+		RETURNING handle, display_name, bio, email, COALESCE(avatar_key, ''), created_at,
+		          background_preset, COALESCE(background_key, '')`,
 		userID, displayName, bio).Scan(&profile.Handle, &profile.DisplayName,
-		&profile.Bio, &profile.Email, &profile.AvatarKey, &profile.CreatedAt)
+		&profile.Bio, &profile.Email, &profile.AvatarKey, &profile.CreatedAt,
+		&profile.BackgroundPreset, &profile.BackgroundKey)
 	if err != nil {
 		return Profile{}, fmt.Errorf("settings: update profile: %w", err)
+	}
+	return profile, nil
+}
+
+// BackgroundKey 返回当前自定义背景的对象键；空字符串表示未上传。
+func (r *Repository) BackgroundKey(ctx context.Context, userID int64) (string, error) {
+	var key string
+	if err := r.db.QueryRow(ctx,
+		`SELECT COALESCE(background_key, '') FROM users WHERE id = $1`, userID).Scan(&key); err != nil {
+		return "", fmt.Errorf("settings: background key: %w", err)
+	}
+	return key, nil
+}
+
+// SetBackgroundKey 写入或清空自定义背景键（空串表示回落到预设图）。
+func (r *Repository) SetBackgroundKey(ctx context.Context, userID int64, key string) error {
+	tag, err := r.db.Exec(ctx, `
+		UPDATE users SET background_key = $2, updated_at = now() WHERE id = $1`,
+		userID, key)
+	if err != nil {
+		return fmt.Errorf("settings: set background: %w", err)
+	}
+	if tag.RowsAffected() == 0 {
+		return pgx.ErrNoRows
+	}
+	return nil
+}
+
+// SetBackgroundPreset 切换预设背景（1–5）。preset 为 0 时表示回到默认渐变。
+func (r *Repository) SetBackgroundPreset(ctx context.Context, userID int64, preset int) (Profile, error) {
+	var profile Profile
+	err := r.db.QueryRow(ctx, `
+		UPDATE users
+		SET background_preset = $2, background_key = '', updated_at = now()
+		WHERE id = $1
+		RETURNING handle, display_name, bio, email, COALESCE(avatar_key, ''), created_at,
+		          background_preset, COALESCE(background_key, '')`,
+		userID, preset).Scan(&profile.Handle, &profile.DisplayName, &profile.Bio,
+		&profile.Email, &profile.AvatarKey, &profile.CreatedAt,
+		&profile.BackgroundPreset, &profile.BackgroundKey)
+	if err != nil {
+		return Profile{}, fmt.Errorf("settings: set background preset: %w", err)
 	}
 	return profile, nil
 }

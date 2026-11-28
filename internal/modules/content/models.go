@@ -50,6 +50,8 @@ type Content struct {
 	// 卡片网格字段：仅「我的作品 / 喜欢 / 收藏」列表批量补齐，其它接口不带。
 	PosterURL string `json:"poster_url,omitempty"`
 	LikeCount int64  `json:"like_count,omitempty"`
+	// Declarations 是作者选择的固定内容声明，与普通 tags 分离。
+	Declarations []ContentLabel `json:"declarations,omitempty"`
 }
 
 type CreateDraftInput struct {
@@ -60,6 +62,7 @@ type CreateDraftInput struct {
 	Origin     string
 	SourceURL  string
 	DurationMS int64
+	LabelSlug  *string
 }
 
 type UpdateDraftInput struct {
@@ -69,12 +72,15 @@ type UpdateDraftInput struct {
 	POI         json.RawMessage
 	// 定时设置随草稿一起保存，刷新发布页可恢复；不改变 publish_state。
 	ScheduledAt *time.Time
+	// nil 表示不修改声明；空串表示清空。
+	LabelSlug *string
 }
 
 type PublishInput struct {
 	Visibility  string
 	ScheduledAt *time.Time
 	POI         json.RawMessage
+	LabelSlug   *string
 }
 
 const (

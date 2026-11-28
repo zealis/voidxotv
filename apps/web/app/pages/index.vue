@@ -2,7 +2,7 @@
 // M2 沉浸流主界面（Page 1 / UI 规范 §5、§6）。
 // 单例 <video> 在切条时被移动到当前条目的媒体槽；只渲染当前及前后各一条。
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import type { FeedItem } from '~/composables/useFeed'
+import { mergeDetailTags, type FeedItem } from '~/composables/useFeed'
 import type { MediaWindow } from '~/composables/useImmersivePlayer'
 import { ApiError, errorMessage } from '~/composables/useApi'
 const { api } = useApi()
@@ -404,7 +404,8 @@ onBeforeUnmount(() => {
           :liked="state(item.slug).liked" :favorited="state(item.slug).favorited"
           :following="state(item.slug).following"
           :counts="item.stats" :label="formatCount" :player="player.state"
-          :caption="caption(item.description)" :tags="tags(item.description)"
+          :caption="caption(item.description)" :tags="mergeDetailTags(item.tags || [], item.description || '')"
+          :declarations="item.declarations || []"
           :expanded="expanded" :watchlisted="watchlisted"
           :autoplay="barAutoplay" :clear-ui="barClear" :nav-hidden="chromeCollapsed"
           @toggle="player.toggle()" @like="onLike(item)"

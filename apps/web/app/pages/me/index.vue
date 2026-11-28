@@ -49,6 +49,10 @@ interface MyProfile {
   display_name: string
   bio: string
   avatar_url?: string
+  /** 自定义背景（签名地址）；空表示没上传。 */
+  background_url?: string
+  /** 预设背景编号 1–5。 */
+  background_preset?: number
   /** 自己是已认证创作者时，昵称旁挂标签。 */
   verified_creator?: boolean
 }
@@ -124,6 +128,8 @@ const items = ref<ContentItem[]>([])
 const tab = ref<ProfileTab>('works')
 const counts = ref<{ works: number; likes_received: number; following: number; followers: number } | null>(null)
 const profile = ref<MyProfile | null>(null)
+// 背景图：自定义优先、其次预设；都没有保留默认渐变（与创作者主页同一口径）。
+const backgroundUrl = computed(() => backgroundUrlOf(profile.value))
 const lists = reactive<Record<ProfileTab, Card[]>>({
   works: [], likes: [], favorites: [], history: [], watchlist: [],
 })
@@ -232,7 +238,7 @@ function workCard(item: ContentItem): Card {
     likes: item.like_count || 0,
     href: item.publish_state === 'draft'
       ? `/publish?draft=${item.id}`
-      : `/${item.type}/${item.slug}`,
+      : cardHref(item.type, item.slug, profile.value?.handle),
     badge,
     badgeTone,
     appealable: appealable.has(item.review_status) && record?.status !== 'pending',
@@ -265,6 +271,12 @@ const emptyText = computed(() => ({
   watchlist: '晚点再看还是空的。',
 })[tab.value])
 
+// 视频卡片带上作者范围：详情页据此在同一作者的作品之间上下滑动；图集不带。
+function cardHref(type: 'video' | 'image', slug: string, author?: string): string {
+  if (type !== 'video' || !author) return `/${type}/${slug}`
+  return `/${type}/${slug}?author=${encodeURIComponent(author)}`
+}
+
 function fromLibrary(item: LibraryItem): Card {
   const duration = item.duration_ms || 0
   const position = item.position_ms || 0
@@ -275,7 +287,7 @@ function fromLibrary(item: LibraryItem): Card {
     title: item.title || '（无标题）',
     poster: item.poster_url,
     author: item.author_handle,
-    href: `/${item.type}/${item.slug}`,
+    href: cardHref(item.type, item.slug, item.author_handle),
     progress: duration > 0 ? Math.min(100, Math.round((position / duration) * 100)) : undefined,
   }
 }
@@ -289,7 +301,7 @@ function fromReacted(item: ReactedItem): Card {
     poster: item.poster_url,
     likes: item.like_count || 0,
     author: item.author_handle,
-    href: `/${item.type}/${item.slug}`,
+    href: cardHref(item.type, item.slug, item.author_handle),
   }
 }
 
@@ -397,7 +409,19 @@ async function submitAppeal() {
       variant="cards" :rows="2" @retry="load()"
     >
       <!-- 顶部资料区：渐变横幅 + 头像 + 计数 + 账号标识 -->
-      <header v-if="profile" class="hero" aria-label="本人资料">
+      <header
+        v-if="profile" class="hero" :class="{ 'hero--image': !!backgroundUrl }"
+        data-hero-bg="img-layer"
+        aria-label="本人资料"
+      >
+        <!-- 背景图用 <img object-fit: cover> 而不是 CSS background：background-size/origin
+             在多层背景下对 padding 区域的处理各家不一（实测底部会露出一条页面底色），
+             <img> 的边界就是 hero 的边界，铺满不依赖这些属性。遮罩是它上面的一层横向渐变。 -->
+        <img
+          v-if="backgroundUrl" class="hero-bg" :src="backgroundUrl"
+          alt="" aria-hidden="true" draggable="false"
+        />
+        <div v-if="backgroundUrl" class="hero-shade" aria-hidden="true" />
         <div class="hero-top">
           <NuxtLink to="/" class="back" aria-label="回到首页">←</NuxtLink>
           <nav class="quick" aria-label="常用入口">
@@ -581,6 +605,67 @@ async function submitAppeal() {
   pointer-events: none;
   background: linear-gradient(118deg, transparent 46%, rgba(255, 255, 255, 0.045) 58%, transparent 70%);
 }
+/* 有背景图时与创作者主页同一口径：铺满、居中偏上、不盖遮罩。 */
+.hero--image { background-color: #12142d; }
+/* 背景图：绝对定位铺满 hero（含 padding 区域），object-fit 保证不变形。 */
+.hero-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 38%;
+  z-index: 0;
+  pointer-events: none;
+  user-select: none;
+}
+/* 左侧黑色渐变遮罩：与图片同样 inset:0，覆盖到横幅的每一条边。 */
+.hero-shade {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.88) 0%,
+    rgba(0, 0, 0, 0.86) 18%,
+    rgba(0, 0, 0, 0.76) 34%,
+    rgba(0, 0, 0, 0.6) 52%,
+    rgba(0, 0, 0, 0.38) 70%,
+    rgba(0, 0, 0, 0.16) 84%,
+    rgba(0, 0, 0, 0) 96%
+  );
+}
+.hero-top, .hero-body { z-index: 2; }
+/* 有背景图时关掉默认斜向高光；图片与左侧渐变由 .hero-bg / .hero-shade（都 inset:0）承担。 */
+.hero--image::after { content: none; }
+.hero--image .hero-top,
+.hero--image .hero-body { text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9), 0 0 14px rgba(0, 0, 0, 0.5); }
+.hero--image .back {
+  background: rgba(10, 10, 20, 0.42);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+/* 小字原本是 60%–72% 白（渐变底上够用），压在浅色画面上会糊：
+   有背景图时提到接近纯白，靠阴影兜住亮部。 */
+/* 右上角胶囊与 who 下面的按钮原本是「半透明白底 + 白字」（渐变底上够用），
+   压在浅色画面上就消失了：有背景图时换成深色半透明底 + 纯白字。
+   发布作品（.publish）是品牌粉实心，本来就清楚，保持原样。 */
+.hero--image .quick a:not(.publish),
+.hero--image .quick-exit,
+.hero--image .chips a {
+  background: rgba(10, 10, 20, 0.42);
+  border-color: rgba(255, 255, 255, 0.24);
+  color: #fff;
+}
+.hero--image .quick a:hover,
+.hero--image .quick-exit:hover,
+.hero--image .chips a:hover { background: rgba(10, 10, 20, 0.58); }
+.hero--image .quick-exit.armed { background: #c8322b; border-color: #c8322b; }
+/* 昵称右侧的「编辑资料」只有个图标，没底就会在浅画面上消失。 */
+.hero--image .edit { color: #fff; background: rgba(10, 10, 20, 0.42); }
+.hero--image .counts a { color: rgba(255, 255, 255, 0.95); }
+.hero--image .handle { color: rgba(255, 255, 255, 0.9); }
+.hero--image .bio { color: #fff; }
 .hero-top, .hero-body { position: relative; z-index: 1; max-width: 1560px; margin: 0 auto; }
 .hero-top { display: flex; align-items: center; gap: 12px; margin-bottom: 26px; }
 /* 与搜索 / 消息 / 个人库等页面同一套圆形边框返回钮，不再用纯文字链接。 */

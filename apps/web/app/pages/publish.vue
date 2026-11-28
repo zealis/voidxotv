@@ -3,6 +3,7 @@ useSeoMeta({ robots: 'noindex,nofollow' })
 // M1 收尾 · 桌面发布页（Page 3 深色后台基线）
 // 视频字节由浏览器经预签名 URL 直传对象存储，不经过 Go API 或 Nuxt。
 // 链路：票据 → 分片 PUT(ETag) → 幂等完成 → Worker 转码 → 填写元数据 → 发布 → 播放签名。
+import { canWriteContentLabels, contentLabelPatch, type ContentLabel, type ContentLabelHydration } from '~/composables/useFeed'
 interface Me { user_id: number; handle: string; roles: string[] }
 interface Profile { handle: string; display_name: string; avatar_url: string }
 interface PresignedPart { part_number: number; url: string }
@@ -44,6 +45,13 @@ const scheduledAt = ref('')
 // §8.1 字段规格：话题标签、POI；§6.1：草稿自动保存（防抖）与复用。
 interface POIValue { name: string; address: string }
 const topicIds = ref<number[]>([])
+const labelOptions = ref<ContentLabel[]>([])
+const labelSlug = ref('')
+const labelsLoading = ref(false)
+const labelsError = ref('')
+const labelHydration = ref<ContentLabelHydration>('idle')
+const draftLabelError = ref('')
+const labelsBlocked = computed(() => !canWriteContentLabels(draftId.value, labelHydration.value))
 const poi = ref<POIValue | null>(null)
 const draftId = ref<number | null>(null)
 const draftStatus = ref('')
@@ -178,7 +186,38 @@ const errorText = ref('')
 const published = ref(false)
 const playback = ref<Playback | null>(null)
 
+async function loadLabelOptions() {
+  labelsLoading.value = true
+  labelsError.value = ''
+  try {
+    const data = await api<{ items: ContentLabel[] }>('/api/v1/content-labels')
+    labelOptions.value = data.items || []
+  } catch (error) {
+    labelsError.value = errorMessage(error)
+  } finally {
+    labelsLoading.value = false
+  }
+}
+
+async function loadDraftLabels(id: number) {
+  labelHydration.value = 'loading'
+  draftLabelError.value = ''
+  try {
+    const detail = await api<{ declarations?: ContentLabel[] }>(`/api/v1/contents/${id}`)
+    labelSlug.value = detail.declarations?.[0]?.slug || ''
+    labelHydration.value = 'ready'
+  } catch (error) {
+    labelHydration.value = 'error'
+    draftLabelError.value = errorMessage(error)
+  }
+}
+
+function retryDraftLabels() {
+  if (draftId.value) void loadDraftLabels(draftId.value)
+}
+
 onMounted(async () => {
+  void loadLabelOptions()
   me.value = await getMe()
   checking.value = false
   if (!me.value) return
@@ -194,7 +233,7 @@ onMounted(async () => {
 // 发布成功后冻结，避免把已发布内容又改回草稿字段。
 let draftTimer: ReturnType<typeof setTimeout> | null = null
 let restoringDraft = false
-watch([title, description, visibility, poi, topicIds, scheduledAt], () => {
+watch([title, description, visibility, poi, topicIds, labelSlug, scheduledAt], () => {
   if (restoringDraft || published.value || busy.value) return
   if (draftTimer) clearTimeout(draftTimer)
   draftTimer = setTimeout(() => { void saveDraft() }, 900)
@@ -212,6 +251,7 @@ function draftPayload() {
     visibility: visibility.value,
     poi: poi.value ? { name: poi.value.name, address: poi.value.address } : {},
     scheduled_at: scheduledAt.value || null,
+    ...contentLabelPatch(draftId.value, labelHydration.value, labelSlug.value),
   }
 }
 
@@ -220,8 +260,12 @@ async function saveDraft(force = false): Promise<boolean> {
   const decentralized = mode.value === 'decentralized'
   if (decentralized && probeState.value !== 'ok') return false
   if (!me.value || busy.value || savingDraft.value) return false
+  if (labelsBlocked.value) {
+    draftStatus.value = draftLabelError.value || '正在读取自主声明，请稍候…'
+    return false
+  }
   const hasContent = title.value.trim() || description.value.trim()
-    || topicIds.value.length || (mode.value === 'image' && galleryState.value.count > 0)
+    || topicIds.value.length || labelSlug.value.trim() || (mode.value === 'image' && galleryState.value.count > 0)
     || (decentralized && !!sourceLink.value.trim())
   if (!draftId.value && !hasContent && !force) return false
   savingDraft.value = true
@@ -236,10 +280,15 @@ async function saveDraft(force = false): Promise<boolean> {
               source_url: sourceLink.value.trim(),
               duration_ms: Math.round((probeInfo.value?.duration ?? 0) * 1000),
               title: title.value, description: description.value,
+              ...contentLabelPatch(draftId.value, labelHydration.value, labelSlug.value),
             }
-          : { type: mode.value, title: title.value, description: description.value },
+          : {
+              type: mode.value, title: title.value, description: description.value,
+              ...contentLabelPatch(draftId.value, labelHydration.value, labelSlug.value),
+            },
       })
       draftId.value = created.id
+      labelHydration.value = 'ready'
     }
     await api(`/api/v1/contents/${draftId.value}`, { method: 'PATCH', body: draftPayload() })
     await api(`/api/v1/contents/${draftId.value}/topics`, {
@@ -282,6 +331,11 @@ async function restoreDraft() {
     }
     if (!draft) return
     draftId.value = draft.id
+    await loadDraftLabels(draft.id)
+    if (labelHydration.value === 'error') {
+      draftStatus.value = '自主声明读取失败，请重新加载后再保存或发布'
+      return
+    }
     // 去中心化草稿：进直链模式并自动重测一遍可访问性。
     if (draft.origin === 'external_direct') {
       mode.value = 'decentralized'
@@ -372,6 +426,7 @@ async function submitGallery() {
     const publishBody: Record<string, unknown> = {
       visibility: visibility.value,
       poi: poi.value ? { name: poi.value.name, address: poi.value.address } : {},
+      ...contentLabelPatch(draftId.value, labelHydration.value, labelSlug.value),
     }
     if (scheduledAt.value) publishBody.scheduled_at = new Date(scheduledAt.value).toISOString()
     const result = await api<{ slug: string; review_status: string }>(
@@ -416,6 +471,7 @@ async function submitDecentralized() {
     const publishBody: Record<string, unknown> = {
       visibility: visibility.value,
       poi: poi.value ? { name: poi.value.name, address: poi.value.address } : {},
+      ...contentLabelPatch(draftId.value, labelHydration.value, labelSlug.value),
     }
     if (scheduledAt.value) publishBody.scheduled_at = new Date(scheduledAt.value).toISOString()
     const result = await api<{ slug: string; review_status: string }>(
@@ -529,6 +585,10 @@ async function submit() {
   if ([...description.value].length > 200) { errorText.value = '描述不能超过 200 个字符'; return }
   const scheduleError = settingsRef.value?.scheduleError
   if (scheduleError) { errorText.value = scheduleError; return }
+  if (labelsBlocked.value) {
+    errorText.value = draftLabelError.value || '正在读取自主声明，请稍候再发布'
+    return
+  }
   if (mode.value === 'image') { await submitGallery(); return }
   if (mode.value === 'decentralized') { await submitDecentralized(); return }
 
@@ -542,7 +602,11 @@ async function submit() {
   // 那样票据就拿不到可复用的草稿 id，会新建一条空 content。
   stage.value = '保存作品信息'
   log('先确认草稿已落库…')
-  await saveDraft(true)
+  const saved = await saveDraft(true)
+  if (!saved || !draftId.value) {
+    errorText.value = draftStatus.value || '草稿保存失败，无法发布'
+    return
+  }
 
   busy.value = true
   logs.value = []
@@ -617,6 +681,7 @@ async function submit() {
     const publishBody: Record<string, unknown> = {
       visibility: visibility.value,
       poi: poi.value ? { name: poi.value.name, address: poi.value.address } : {},
+      ...contentLabelPatch(draftId.value, labelHydration.value, labelSlug.value),
     }
     if (scheduledAt.value) publishBody.scheduled_at = new Date(scheduledAt.value).toISOString()
     const result = await api<{ slug: string; review_status: string }>(
@@ -904,19 +969,24 @@ async function signOut() {
           v-model:visibility="visibility"
           v-model:poi="poi"
           v-model:scheduled-at="scheduledAt"
+          v-model:label-slug="labelSlug"
+          :label-options="labelOptions"
+          :labels-loading="labelsLoading || labelHydration === 'loading'"
+          :labels-error="labelsError || draftLabelError"
           :disabled="busy"
+          @retry-labels="labelsError ? loadLabelOptions() : retryDraftLabels()"
         />
 
         <p v-if="draftStatus" class="draft-status" role="status">{{ draftStatus }}</p>
         <div class="publish-actions">
           <button
             class="secondary" type="button"
-            :disabled="busy || savingDraft || (mode === 'decentralized' && probeState !== 'ok')"
+            :disabled="busy || savingDraft || labelsBlocked || (mode === 'decentralized' && probeState !== 'ok')"
             @click="saveDraft(true)"
           >{{ savingDraft ? '保存中…' : '存为草稿' }}</button>
           <button
             class="primary" type="button"
-            :disabled="busy || (mode === 'decentralized' ? probeState !== 'ok' : (mode === 'video' ? !file : !galleryState.valid))"
+            :disabled="busy || labelsBlocked || (mode === 'decentralized' ? probeState !== 'ok' : (mode === 'video' ? !file : !galleryState.valid))"
             @click="submit"
           >
             {{ busy ? busyLabel : (mode === 'image' ? '发布图集' : '发布') }}

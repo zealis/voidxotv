@@ -22,6 +22,9 @@ const (
 	// AvatarMaxEdge 是头像的最长边上限：展示位最大 96px×2，512 足够视网膜屏。
 	AvatarMaxEdge = 512
 	avatarQuality = 85
+	// BackgroundMaxEdge 是个人主页背景的最长边上限：hero 最宽约 1280，1920 覆盖 2 倍屏。
+	BackgroundMaxEdge = 1920
+	backgroundQuality = 82
 )
 
 // Decode 解码任意受支持的图片（png / jpeg / gif / webp）。
@@ -77,6 +80,15 @@ func MakeAvatar(data []byte) ([]byte, bool) {
 		return nil, false
 	}
 	return EncodeAvatar(src)
+}
+
+// MakeBackground 生成个人主页背景：最长边 ≤1920 的 WebP。背景只存这一份，不留原图。
+func MakeBackground(data []byte) ([]byte, bool) {
+	src, ok := Decode(data)
+	if !ok {
+		return nil, false
+	}
+	return encodeWebP(Fit(src, BackgroundMaxEdge), backgroundQuality)
 }
 
 // EncodeAvatar 给已经解码好的图编码头像 WebP，供调用方复用同一次解码结果。

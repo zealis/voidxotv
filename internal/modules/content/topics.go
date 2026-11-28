@@ -1,5 +1,5 @@
 // Package content · 作者侧话题能力（UI 规范 §8.1 字段规格 / 技术规范 §4.7）。
-// 用户自建话题先进入 pending，审核通过（available）后才可被内容关联与公开检索；
+// 用户自建话题普通名称自动可用；敏感或检测异常进入 pending，审核通过后才可公开关联；
 // 下线话题保留既有 content_topics 关联，但不再出现在候选与公开查询里。
 package content
 
@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 	"unicode/utf8"
 
@@ -136,16 +137,9 @@ func (r *Repository) SuggestTopics(ctx context.Context, query string, limit int)
 }
 
 // CreateUserTopic 幂等：同名话题已存在时直接返回，避免重复提交待审。
-func (r *Repository) CreateUserTopic(ctx context.Context, userID int64, name string) (Topic, bool, error) {
-	var existing Topic
-	err := r.db.QueryRow(ctx, `
-		SELECT id, slug, name, status FROM topics WHERE name = $1`, name).Scan(
-		&existing.ID, &existing.Slug, &existing.Name, &existing.Status)
-	if err == nil {
-		return existing, false, nil
-	}
-	if !errors.Is(err, pgx.ErrNoRows) {
-		return Topic{}, false, fmt.Errorf("content: lookup topic: %w", err)
+func (r *Repository) CreateUserTopic(ctx context.Context, userID int64, name, status string) (Topic, bool, error) {
+	if status != "available" && status != "pending" {
+		return Topic{}, false, fmt.Errorf("%w: invalid topic status", ErrInvalidInput)
 	}
 	// 中文名不能作为 slug，用不可枚举的随机标识，后台仍以 name 展示与审核。
 	suffix, err := NewSlug()
@@ -156,13 +150,23 @@ func (r *Repository) CreateUserTopic(ctx context.Context, userID int64, name str
 	var created Topic
 	err = r.db.QueryRow(ctx, `
 		INSERT INTO topics (slug, name, status, creator_id)
-		VALUES ($1, $2, 'pending', $3)
-		RETURNING id, slug, name, status`, slug, name, userID).Scan(
+		VALUES ($1, $2, $3, $4)
+		ON CONFLICT (name) DO NOTHING
+		RETURNING id, slug, name, status`, slug, name, status, userID).Scan(
 		&created.ID, &created.Slug, &created.Name, &created.Status)
-	if err != nil {
+	if err == nil {
+		return created, true, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
 		return Topic{}, false, fmt.Errorf("content: create user topic: %w", err)
 	}
-	return created, true, nil
+	var existing Topic
+	if err := r.db.QueryRow(ctx, `
+		SELECT id, slug, name, status FROM topics WHERE name = $1`, name).Scan(
+		&existing.ID, &existing.Slug, &existing.Name, &existing.Status); err != nil {
+		return Topic{}, false, fmt.Errorf("content: lookup topic after conflict: %w", err)
+	}
+	return existing, false, nil
 }
 
 // ContentTopics 返回作品当前关联的话题（含下线话题，供编辑页回填）。
@@ -283,7 +287,15 @@ func (s *Service) CreateUserTopic(ctx context.Context, userID int64, rawName str
 	if err != nil {
 		return Topic{}, false, err
 	}
-	return s.repo.CreateUserTopic(ctx, userID, name)
+	status := "available"
+	checkSpam := s.checkSpam
+	if checkSpam == nil {
+		checkSpam = spam.CheckStrict
+	}
+	if err := checkSpam(ctx, spam.Field{Label: "话题名称", Value: name}); err != nil {
+		status = "pending"
+	}
+	return s.repo.CreateUserTopic(ctx, userID, name, status)
 }
 
 func (s *Service) ContentTopics(ctx context.Context, contentID, authorID int64) ([]Topic, error) {
@@ -331,10 +343,10 @@ func (h *Handler) createUserTopic(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, err)
 		return
 	}
-	if spam.Guard(w, r, spam.Field{Label: "话题名称", Value: request.Name}) {
+	principal, _ := auth.PrincipalFromContext(r.Context())
+	if h.rate != nil && !h.rate.Guard(w, r, "topic_create", "创建话题", principal.UserID, 10, 10*time.Minute) {
 		return
 	}
-	principal, _ := auth.PrincipalFromContext(r.Context())
 	item, created, err := h.svc.CreateUserTopic(r.Context(), principal.UserID, request.Name)
 	if err != nil {
 		h.writeError(w, r, err)

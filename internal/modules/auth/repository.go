@@ -32,9 +32,11 @@ func NewRepository(db *pgxpool.Pool) *Repository { return &Repository{db: db} }
 func (r *Repository) CreateUser(ctx context.Context, email, passwordHash string) (User, error) {
 	const query = `
 		WITH new_id AS (SELECT nextval('users_id_seq') AS id)
-		INSERT INTO users (id, handle, email, password_hash, display_name)
+		INSERT INTO users (id, handle, email, password_hash, display_name, background_preset)
 		OVERRIDING SYSTEM VALUE
-		SELECT id, lpad(id::text, 6, '0'), $1, $2, '用户' || lpad(id::text, 6, '0')
+		-- background_preset：注册随机分一张（1–5），主页一开始就不是默认渐变。
+		SELECT id, lpad(id::text, 6, '0'), $1, $2, '用户' || lpad(id::text, 6, '0'),
+		       1 + floor(random() * 5)::int
 		FROM new_id
 		RETURNING id, handle, COALESCE(email, ''), password_hash, role, status, created_at`
 	var user User

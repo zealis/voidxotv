@@ -28,6 +28,11 @@ export interface AdminOverview {
   note: string
 }
 
+export interface AdminContentDeclaration {
+  slug: string
+  name: string
+}
+
 export interface AdminReviewItem {
   content_id: number
   slug: string
@@ -40,6 +45,7 @@ export interface AdminReviewItem {
   risk_score: number
   report_count: number
   risk_labels: string[]
+  declarations: AdminContentDeclaration[]
   waiting_minutes: number
   poster_url: string
 }

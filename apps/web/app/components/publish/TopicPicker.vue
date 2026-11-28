@@ -1,9 +1,9 @@
 <script setup lang="ts">
 // 发布页 · 话题标签多选（UI 规范 §8.1 / 技术规范 §4.7）
-// 候选只出 available；自建话题进入 pending，需审核通过后才能关联。
+// 候选只出 available；自建话题普通名称自动可用，敏感或检测异常进入 pending。
 import { errorMessage } from '~/composables/useApi'
 
-interface Topic { id: number; slug: string; name: string; status: string }
+interface Topic { id: number; slug: string; name: string; status: 'available' | 'pending' | 'offline' }
 
 const props = defineProps<{
   modelValue: number[]
@@ -66,8 +66,10 @@ async function createTopic() {
     const item = await api<Topic>('/api/v1/topics', { method: 'POST', body: { name } })
     if (item.status === 'pending') {
       message.value = `「${item.name}」已提交审核，通过后即可选用`
-    } else {
+    } else if (item.status === 'available') {
       add(item)
+    } else {
+      message.value = `「${item.name}」已下线，请选择其他话题`
     }
     query.value = ''
     suggestions.value = []

@@ -42,6 +42,7 @@ func (h *Handler) guarded(next http.HandlerFunc) http.Handler {
 }
 
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
+	mux.HandleFunc("GET /api/v1/content-labels", h.labelDefinitions)
 	mux.Handle("POST /api/v1/contents", h.guarded(h.create))
 	mux.Handle("PATCH /api/v1/contents/{id}", h.guarded(h.update))
 	// 作品管理（§11.1）：已发布内容改标题 / 简介 / 可见性，以及软删除。
@@ -92,9 +93,10 @@ type createRequest struct {
 	Title       string `json:"title"`
 	Description string `json:"description"`
 	// 去中心化：origin=external_direct 时 source_url 必填（视频直链，不落存储）。
-	Origin     string `json:"origin"`
-	SourceURL  string `json:"source_url"`
-	DurationMS int64  `json:"duration_ms"`
+	Origin     string  `json:"origin"`
+	SourceURL  string  `json:"source_url"`
+	DurationMS int64   `json:"duration_ms"`
+	LabelSlug  *string `json:"label_slug"`
 }
 
 func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
@@ -118,6 +120,7 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	content, err := h.svc.CreateDraft(r.Context(), principal.UserID, CreateDraftInput{
 		Type: request.Type, Title: request.Title, Description: request.Description,
 		Origin: request.Origin, SourceURL: request.SourceURL, DurationMS: request.DurationMS,
+		LabelSlug: request.LabelSlug,
 	})
 	if err != nil {
 		h.writeError(w, r, err)
@@ -132,6 +135,7 @@ type updateRequest struct {
 	Visibility  string          `json:"visibility"`
 	POI         json.RawMessage `json:"poi"`
 	ScheduledAt *time.Time      `json:"scheduled_at"`
+	LabelSlug   *string         `json:"label_slug"`
 }
 
 func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
@@ -156,7 +160,7 @@ func (h *Handler) update(w http.ResponseWriter, r *http.Request) {
 	content, err := h.svc.UpdateDraft(r.Context(), id, principal.UserID, UpdateDraftInput{
 		Title: request.Title, Description: request.Description,
 		Visibility: request.Visibility, POI: request.POI,
-		ScheduledAt: request.ScheduledAt,
+		ScheduledAt: request.ScheduledAt, LabelSlug: request.LabelSlug,
 	})
 	if err != nil {
 		h.writeError(w, r, err)
@@ -169,6 +173,7 @@ type publishRequest struct {
 	Visibility  string          `json:"visibility"`
 	ScheduledAt *time.Time      `json:"scheduled_at"`
 	POI         json.RawMessage `json:"poi"`
+	LabelSlug   *string         `json:"label_slug"`
 }
 
 func (h *Handler) publish(w http.ResponseWriter, r *http.Request) {
@@ -187,12 +192,22 @@ func (h *Handler) publish(w http.ResponseWriter, r *http.Request) {
 	principal, _ := auth.PrincipalFromContext(r.Context())
 	content, err := h.svc.Publish(r.Context(), id, principal.UserID, PublishInput{
 		Visibility: request.Visibility, ScheduledAt: request.ScheduledAt, POI: request.POI,
+		LabelSlug: request.LabelSlug,
 	})
 	if err != nil {
 		h.writeError(w, r, err)
 		return
 	}
 	httpserver.JSON(w, http.StatusOK, content)
+}
+
+func (h *Handler) labelDefinitions(w http.ResponseWriter, r *http.Request) {
+	labels, err := h.svc.LabelDefinitions(r.Context())
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	httpserver.JSON(w, http.StatusOK, map[string]any{"items": labels})
 }
 
 func (h *Handler) get(w http.ResponseWriter, r *http.Request) {

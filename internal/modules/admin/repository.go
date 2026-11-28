@@ -135,20 +135,26 @@ func (r *Repository) FindActiveAdmin(ctx context.Context, email string) (AdminAc
 // ── 审核队列（§9.4）───────────────────────────────────────────────
 
 type ReviewItem struct {
-	ContentID      int64    `json:"content_id"`
-	Slug           string   `json:"slug"`
-	Type           string   `json:"type"`
-	Title          string   `json:"title"`
-	AuthorID       int64    `json:"author_id"`
-	Handle         string   `json:"handle"`
-	PublishedAt    string   `json:"published_at"`
-	ReviewStatus   string   `json:"review_status"`
-	RiskScore      int      `json:"risk_score"`
-	ReportCount    int      `json:"report_count"`
-	RiskLabels     []string `json:"risk_labels"`
-	WaitingMinutes int64    `json:"waiting_minutes"`
-	PosterKey      string   `json:"-"`
-	PosterURL      string   `json:"poster_url"`
+	ContentID      int64                     `json:"content_id"`
+	Slug           string                    `json:"slug"`
+	Type           string                    `json:"type"`
+	Title          string                    `json:"title"`
+	AuthorID       int64                     `json:"author_id"`
+	Handle         string                    `json:"handle"`
+	PublishedAt    string                    `json:"published_at"`
+	ReviewStatus   string                    `json:"review_status"`
+	RiskScore      int                       `json:"risk_score"`
+	ReportCount    int                       `json:"report_count"`
+	RiskLabels     []string                  `json:"risk_labels"`
+	Declarations   []AdminContentDeclaration `json:"declarations"`
+	WaitingMinutes int64                     `json:"waiting_minutes"`
+	PosterKey      string                    `json:"-"`
+	PosterURL      string                    `json:"poster_url"`
+}
+
+type AdminContentDeclaration struct {
+	Slug string `json:"slug"`
+	Name string `json:"name"`
 }
 
 const reviewQueueSQL = `
@@ -197,7 +203,53 @@ func (r *Repository) ReviewQueue(ctx context.Context, limit int) ([]ReviewItem, 
 		return nil, fmt.Errorf("admin: review queue: %w", err)
 	}
 	defer rows.Close()
-	return scanReviewItems(rows)
+	items, err := scanReviewItems(rows)
+	if err != nil {
+		return nil, err
+	}
+	if err := r.attachReviewDeclarations(ctx, items); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+func (r *Repository) attachReviewDeclarations(ctx context.Context, items []ReviewItem) error {
+	if len(items) == 0 {
+		return nil
+	}
+	ids := make([]int64, 0, len(items))
+	for _, item := range items {
+		ids = append(ids, item.ContentID)
+	}
+	rows, err := r.db.Query(ctx, `
+		SELECT DISTINCT ON (cl.content_id) cl.content_id, d.slug, d.name
+		FROM content_labels cl
+		JOIN content_label_definitions d ON d.slug = cl.label_slug
+		WHERE cl.content_id = ANY($1::bigint[]) AND d.status = 'active'
+		ORDER BY cl.content_id, d.position, d.slug`, ids)
+	if err != nil {
+		return fmt.Errorf("admin: review declarations: %w", err)
+	}
+	defer rows.Close()
+	byContent := make(map[int64][]AdminContentDeclaration, len(items))
+	for rows.Next() {
+		var contentID int64
+		var declaration AdminContentDeclaration
+		if err := rows.Scan(&contentID, &declaration.Slug, &declaration.Name); err != nil {
+			return fmt.Errorf("admin: scan review declaration: %w", err)
+		}
+		byContent[contentID] = append(byContent[contentID], declaration)
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for i := range items {
+		items[i].Declarations = byContent[items[i].ContentID]
+		if items[i].Declarations == nil {
+			items[i].Declarations = []AdminContentDeclaration{}
+		}
+	}
+	return nil
 }
 
 func scanReviewItems(rows pgx.Rows) ([]ReviewItem, error) {
@@ -242,6 +294,9 @@ func (r *Repository) ReviewItem(ctx context.Context, contentID int64) (ReviewIte
 	}
 	if len(items) == 0 {
 		return ReviewItem{}, ErrNotFound
+	}
+	if err := r.attachReviewDeclarations(ctx, items); err != nil {
+		return ReviewItem{}, err
 	}
 	return items[0], nil
 }

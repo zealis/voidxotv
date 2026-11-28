@@ -11,13 +11,16 @@ import (
 )
 
 // RelationItem 是「关注 / 粉丝 / 赞过我」列表里的一张用户卡片（§10 计数区点进来的列表）。
-// 不返回邮箱等私密字段；头像沿用作者页的降级策略（无头像时前端按 id 取占位图）。
+// 不返回邮箱等私密字段；头像沿用作者页口径（有 avatar_key 才下发签名地址，
+// 没有的由前端显示昵称首字，不再按 id 取 /demo 演示图）。
 type RelationItem struct {
 	ID            int64  `json:"id"`
 	Handle        string `json:"handle"`
 	DisplayName   string `json:"display_name"`
 	Bio           string `json:"bio"`
 	FollowerCount int64  `json:"follower_count"`
+	// AvatarURL 是头像的签名地址，空表示该用户没有头像。
+	AvatarURL string `json:"avatar_url,omitempty"`
 	// Following 是「我是否关注 TA」，FollowedBy 是「TA 是否关注我」。
 	// 两个都要给：粉丝列表里要显示「回关」按钮，关注列表里要显示互关。
 	Following  bool `json:"following"`
@@ -124,6 +127,25 @@ func (h *Handler) relations(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		h.fail(w, r, err)
 		return
+	}
+	// 头像：一次批量取回 avatar_key（ANY($1)，SQL 条数与人数无关），再逐个签名。
+	// 没有头像的用户保持空串，前端显示昵称首字。
+	if h.store != nil && len(items) > 0 {
+		ids := make([]int64, 0, len(items))
+		for _, item := range items {
+			ids = append(ids, item.ID)
+		}
+		if keys, err := h.repo.Avatars(r.Context(), ids); err != nil {
+			h.log.Warn("feed: relation avatars", "error", err)
+		} else {
+			for i := range items {
+				if key := keys[items[i].ID]; key != "" {
+					if url, err := h.store.MediaURL(r.Context(), key); err == nil {
+						items[i].AvatarURL = url
+					}
+				}
+			}
+		}
 	}
 	httpserver.JSON(w, http.StatusOK, map[string]any{
 		"kind": kind, "items": items, "total": total,

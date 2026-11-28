@@ -20,7 +20,6 @@ const message = ref('')
 const captcha = ref<{ id: string; svg: string } | null>(null)
 const captchaAnswer = ref('')
 // 人机验证：只在服务端回 captcha_required 时弹窗，图形码继续作为超限兜底。
-const human = useCaptcha()
 
 async function loadCaptcha() {
   try {
@@ -39,7 +38,7 @@ async function requestCode() {
   }
   busy.value = true
   try {
-    const data = await human.submit((payload) =>
+    const data = await submitWithHumanCheck((payload) =>
       api<{ message: string }>('/api/v1/auth/password/reset-request', {
         method: 'POST',
         body: {
@@ -70,7 +69,7 @@ async function confirmReset() {
   if (next.value !== confirmNext.value) { errorText.value = '两次输入的新密码不一致'; return }
   busy.value = true
   try {
-    await human.submit((payload) => api('/api/v1/auth/password/reset', {
+    await submitWithHumanCheck((payload) => api('/api/v1/auth/password/reset', {
       method: 'POST',
       body: {
         email: email.value.trim().toLowerCase(),

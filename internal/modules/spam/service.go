@@ -55,6 +55,7 @@ type Service struct {
 
 	mu       sync.RWMutex
 	enabled  bool
+	ready    bool
 	matcher  *textfilter.Matcher
 	revision string
 	lastPoll time.Time
@@ -96,6 +97,7 @@ func (s *Service) reload(ctx context.Context) error {
 	compiled := textfilter.Compile(lines)
 	s.mu.Lock()
 	s.enabled = cfg.Enabled
+	s.ready = true
 	s.matcher = compiled
 	s.revision = cfg.Revision
 	s.lastPoll = time.Now()
@@ -103,31 +105,29 @@ func (s *Service) reload(ctx context.Context) error {
 	return nil
 }
 
-// ensureFresh 只查一个 revision 键；查询失败一律保持旧状态，绝不因配置服务
-// 抖动把用户输入全拦下来。
-func (s *Service) ensureFresh(ctx context.Context) {
+// ensureFresh 只查一个 revision 键；查询失败保持旧状态并返回错误，供严格调用方决定是否放行。
+func (s *Service) ensureFresh(ctx context.Context) error {
 	s.mu.RLock()
 	last, current := s.lastPoll, s.revision
 	s.mu.RUnlock()
 	if time.Since(last) < pollInterval {
-		return
+		return nil
 	}
 	var revision string
-	err := s.db.QueryRow(ctx,
-		`SELECT value FROM system_settings WHERE key = 'spam.revision'`).Scan(&revision)
-	if err != nil {
+	if err := s.db.QueryRow(ctx,
+		`SELECT value FROM system_settings WHERE key = 'spam.revision'`).Scan(&revision); err != nil {
 		s.mu.Lock()
 		s.lastPoll = time.Now()
 		s.mu.Unlock()
-		return
+		return err
 	}
 	if revision != current {
-		_ = s.reload(ctx)
-		return
+		return s.reload(ctx)
 	}
 	s.mu.Lock()
 	s.lastPoll = time.Now()
 	s.mu.Unlock()
+	return nil
 }
 
 // Guard 是所有写接口共用的入口：命中就直接写好拒绝响应并返回 true，
@@ -146,10 +146,39 @@ func Check(ctx context.Context, fields ...Field) error {
 	if service == nil {
 		return nil
 	}
-	service.ensureFresh(ctx)
+	_ = service.ensureFresh(ctx)
 	service.mu.RLock()
 	enabled, matcher := service.enabled, service.matcher
 	service.mu.RUnlock()
+	if !enabled || matcher.Empty() {
+		return nil
+	}
+	for _, field := range fields {
+		if field.Value == "" {
+			continue
+		}
+		if hits := matcher.Hits(field.Value); len(hits) > 0 {
+			return &BlockedError{Label: field.Label, Hits: hits}
+		}
+	}
+	return nil
+}
+
+// CheckStrict 与 Check 的匹配口径一致，但服务未就绪或刷新失败时返回错误，调用方可保守进入审核。
+func CheckStrict(ctx context.Context, fields ...Field) error {
+	service := Global()
+	if service == nil {
+		return errors.New("spam service unavailable")
+	}
+	if err := service.ensureFresh(ctx); err != nil {
+		return err
+	}
+	service.mu.RLock()
+	ready, enabled, matcher := service.ready, service.enabled, service.matcher
+	service.mu.RUnlock()
+	if !ready {
+		return errors.New("spam service not ready")
+	}
 	if !enabled || matcher.Empty() {
 		return nil
 	}
@@ -170,7 +199,7 @@ func Inspect(ctx context.Context, text string) (hits []string, enabled bool) {
 	if service == nil {
 		return nil, false
 	}
-	service.ensureFresh(ctx)
+	_ = service.ensureFresh(ctx)
 	service.mu.RLock()
 	enabled, matcher := service.enabled, service.matcher
 	service.mu.RUnlock()

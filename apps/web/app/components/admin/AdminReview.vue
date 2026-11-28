@@ -185,6 +185,9 @@ const statusText: Record<string, string> = {
                 {{ scope.row.title || '（无标题）' }}
               </a>
               <span class="sub">@{{ scope.row.handle }} · {{ scope.row.type === 'image' ? '图集' : '视频' }}</span>
+              <div v-if="scope.row.declarations?.length" class="declarations" aria-label="自主声明">
+                <span v-for="declaration in scope.row.declarations?.slice(0, 1)" :key="declaration.slug">{{ declaration.name }}</span>
+              </div>
             </div>
           </div>
         </template>
@@ -270,6 +273,10 @@ const statusText: Record<string, string> = {
             <dt>风险标签</dt>
             <dd>{{ row.risk_labels?.length ? row.risk_labels.join('、') : '—' }}</dd>
           </div>
+          <div v-if="row.declarations?.length">
+            <dt>自主声明</dt>
+            <dd>{{ row.declarations?.slice(0, 1).map((item) => item.name).join('、') }}</dd>
+          </div>
         </dl>
         <div class="admin-card-actions">
           <ElButton
@@ -350,6 +357,12 @@ const statusText: Record<string, string> = {
 }
 .title:hover { color: #ff8ab5; }
 .sub { font-size: 11px; color: #8b8b93; }
+.declarations { display: flex; flex-wrap: wrap; gap: 4px; margin-top: 3px; }
+.declarations span {
+  max-width: 100%; padding: 2px 6px; border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, .14); background: rgba(255, 255, 255, .04);
+  color: #d4d4d8; font-size: 10px; line-height: 1.5; overflow-wrap: anywhere;
+}
 .tags { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }
 .score { font-size: 11px; color: #71717a; }
 .row-actions { display: flex; flex-wrap: wrap; gap: 4px; }

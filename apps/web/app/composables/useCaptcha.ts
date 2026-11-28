@@ -28,6 +28,8 @@ let pending: ((payload: CaptchaPayload | null) => void) | null = null
 export function useCaptcha() {
   const { api } = useApi()
   const config = useState<CaptchaPublicConfig>('captcha-config', () => ({ ...EMPTY }))
+  // 开关状态与 app.vue 共用同一份：同 key 的 useState 就是同一个 ref。
+  // 这样根组件不必 import 本文件（否则首屏会带上整套验证逻辑）。
   const dialog = useState('captcha-dialog', () => ({
     open: false, provider: 'off', siteKey: '', nonce: 0,
   }))
@@ -44,8 +46,11 @@ export function useCaptcha() {
   }
 
   /** 打开弹窗并等用户完成；取消返回 null。 */
-  function prompt(): Promise<CaptchaPayload | null> {
-    if (!config.value.enabled) return Promise.resolve(null)
+  async function prompt(): Promise<CaptchaPayload | null> {
+    // 配置按需取：走到这里说明服务端刚回过 captcha_required，验证确实是开着的。
+    // 关闭状态下登录页不再为「探测开关」多发一次请求。
+    if (!config.value.enabled) await load()
+    if (!config.value.enabled) return null
     dialog.value = {
       open: true,
       provider: config.value.provider,
@@ -63,24 +68,7 @@ export function useCaptcha() {
     resolve?.(payload)
   }
 
-  function isRequired(error: unknown): boolean {
-    return error instanceof ApiError && error.code === 'captcha_required'
-  }
-
-  /**
-   * 包一次表单提交：只有服务端说要验证时才弹窗，通过后带结果重试一次。
-   * `run` 必须是可以安全重放的（同一份输入再提交一次）。
-   */
-  async function submit<T>(run: (payload?: CaptchaPayload) => Promise<T>): Promise<T> {
-    try {
-      return await run()
-    } catch (error) {
-      if (!isRequired(error)) throw error
-      const payload = await prompt()
-      if (!payload) throw new Error('已取消安全验证')
-      return await run(payload)
-    }
-  }
-
-  return { config, dialog, load, prompt, settle, submit, isRequired }
+  // 提交侧的「是否需要验证」判定与重试在 useCaptchaGate（首屏只有那一份），
+  // 这里只负责配置、弹窗编排与结果回传。
+  return { config, dialog, load, prompt, settle }
 }

@@ -1,8 +1,8 @@
 <script setup lang="ts">
 // 单条沉浸内容：媒体槽（单例播放器由页面挂载）、边缘渐变遮罩、操作栏、信息层、
 // 播放器悬浮控件。画面之上没有任何玻璃遮罩（UI 规范 §4.2 / §5.1）。
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
-import type { FeedItem } from '~/composables/useFeed'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import type { ContentLabel, FeedItem } from '~/composables/useFeed'
 import { ApiError, errorMessage } from '~/composables/useApi'
 
 interface PlayerView {
@@ -36,6 +36,8 @@ const props = defineProps<{
   player: PlayerView
   caption: string
   tags: string[]
+  /** 自主声明（单选口径：0 或 1 条）。作者「发布设置」里选的声明，由列表 / 详情接口下发。 */
+  declarations?: ContentLabel[]
   /** 连播开关（沉浸流传入；详情页不传则隐藏连播/清屏按钮）。 */
   autoplay?: boolean
   /** 清屏开关（沉浸流传入；详情页不传则隐藏清屏按钮）。 */
@@ -210,6 +212,71 @@ if (typeof window !== 'undefined') {
 const RATES = [0.5, 0.75, 1, 1.25, 1.5, 2]
 const bar = ref<HTMLElement | null>(null)
 const itemRoot = ref<HTMLElement | null>(null)
+
+// 无操作淡出：1.5 秒没有指针 / 滚轮 / 键盘 / 触摸动作，就把**下方功能条**压暗到 22%
+// （不隐藏、不禁用点击，免得观众找不到控件）。右侧操作栏与作者信息刻意不参与。
+// 只在播放中生效 —— 暂停时用户多半正在找按钮，压暗反而碍事。
+// 鼠标停在控制条上时不算「无操作」，否则手停在按钮上等 1.5 秒会被压暗。
+const IDLE_MS = 1500
+const idle = ref(false)
+let idleTimer: ReturnType<typeof setTimeout> | null = null
+let idleHeld = false
+
+function idleShouldRun(): boolean {
+  return props.active && props.player.playing && !idleHeld
+}
+
+function idleSchedule(): void {
+  if (idleTimer) {
+    clearTimeout(idleTimer)
+    idleTimer = null
+  }
+  idle.value = false
+  if (!idleShouldRun()) return
+  idleTimer = setTimeout(() => {
+    idleTimer = null
+    // 到点再确认一次：这段时间里可能刚好暂停、切条或打开了弹窗。
+    if (idleShouldRun()) idle.value = true
+  }, IDLE_MS)
+}
+
+function idleHold(value: boolean): void {
+  idleHeld = value
+  idleSchedule()
+}
+
+function attachIdleWatch(): void {
+  window.addEventListener('pointermove', idleSchedule, { passive: true })
+  window.addEventListener('pointerdown', idleSchedule, { passive: true })
+  window.addEventListener('wheel', idleSchedule, { passive: true })
+  window.addEventListener('touchstart', idleSchedule, { passive: true })
+  window.addEventListener('keydown', idleSchedule)
+  idleSchedule()
+}
+
+function detachIdleWatch(): void {
+  window.removeEventListener('pointermove', idleSchedule)
+  window.removeEventListener('pointerdown', idleSchedule)
+  window.removeEventListener('wheel', idleSchedule)
+  window.removeEventListener('touchstart', idleSchedule)
+  window.removeEventListener('keydown', idleSchedule)
+  if (idleTimer) {
+    clearTimeout(idleTimer)
+    idleTimer = null
+  }
+  idle.value = false
+}
+
+onMounted(() => {
+  if (props.active) attachIdleWatch()
+})
+watch(() => props.active, (on) => {
+  if (on) attachIdleWatch()
+  else detachIdleWatch()
+})
+// 开始播放才进入倒计时；暂停立刻恢复常亮。
+watch(() => props.player.playing, () => idleSchedule())
+onBeforeUnmount(detachIdleWatch)
 const openPop = ref<'' | 'rate' | 'quality' | 'volume'>('')
 // 移动端没有功能条：「弹」按钮唤起底部输入条（§6.3）。
 const mobileDanmaku = ref(false)
@@ -441,7 +508,7 @@ function onSeek(event: MouseEvent) {
 <template>
   <article
     ref="itemRoot" class="item" :data-type="props.item.type"
-    :class="{ 'nav-hidden': props.navHidden }"
+    :class="{ 'nav-hidden': props.navHidden, 'is-idle': idle }"
   >
     <div class="media-slot" :class="{ 'fit-cover': fitCover }" @click="onSurfaceClick">
       <template v-if="props.item.type === 'image'">
@@ -483,7 +550,7 @@ function onSeek(event: MouseEvent) {
       v-if="props.active && props.item.type === 'video' && props.player.ready"
       ref="bar" class="player-bar"
       :class="{ 'player-bar--flush': props.navHidden }"
-      @click.stop
+      @click.stop @pointerenter="idleHold(true)" @pointerleave="idleHold(false)"
     >
       <!-- 进度：贴在控制条上沿的细线。点击定位；方向键由页面级快捷键统一处理，
            避免进度条聚焦时局部与全局各 seek 一次变成 ±10 秒。 -->
@@ -500,7 +567,22 @@ function onSeek(event: MouseEvent) {
           type="button" class="pb-btn"
           :aria-label="props.player.playing ? '暂停' : '播放'" @click="emit('toggle')"
         >
-          <ImIcon :name="props.player.playing ? 'pause' : 'play'" :size="18" />
+          <!-- 播放 / 暂停：32 网格描边字形，口径与弹幕、小窗、循环完全一致。 -->
+          <svg
+            v-if="props.player.playing" class="pb-line"
+            viewBox="3 3 26 26" fill="none" aria-hidden="true" focusable="false"
+          >
+            <path d="M12 7v18M20 7v18" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+          </svg>
+          <svg
+            v-else class="pb-line"
+            viewBox="3 3 26 26" fill="none" aria-hidden="true" focusable="false"
+          >
+            <path
+              d="M11.5 8L24.5 16l-13 8z"
+              stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+            />
+          </svg>
         </button>
         <span class="pb-time">
           {{ fmtTime(props.player.currentTime) }}<span class="pb-total"> / {{ fmtTime(props.player.duration) }}</span>
@@ -511,37 +593,41 @@ function onSeek(event: MouseEvent) {
           :aria-pressed="danmakuOn" aria-label="弹幕开关"
           :title="danmakuOn ? '关闭弹幕' : '打开弹幕'" @click="toggleDanmaku"
         >
-          <!-- 开：气泡 + 圆形对勾（.pb-word.on 把 currentColor 染成品牌粉）；关：气泡 + 圆形斜杠。
-               与右侧「弹幕设置」同用 .pb-danmaku，三颗图标尺寸完全一致。 -->
+          <!-- 开：文字气泡 + 右下角对勾（.pb-word.on 把 currentColor 染成品牌粉）；
+               关：同一图形 + 右下角「已关闭」标记。与右侧「弹幕设置」同用 .pb-danmaku。 -->
           <svg
             v-if="danmakuOn" class="pb-danmaku danmaku-toggle"
-            viewBox="0 0 1024 1024" aria-hidden="true" focusable="false"
+            viewBox="3 3 26 26" fill="none" aria-hidden="true" focusable="false"
           >
-            <path
-              fill="currentColor"
-              d="M221.58 319.89h-48c-35.9 0-65-29.1-65-65s29.1-65 65-65h48c35.9 0 65 29.1 65 65s-29.1 65-65 65zM718.58 319.89h-322c-35.9 0-65-29.1-65-65s29.1-65 65-65h322c35.9 0 65 29.1 65 65s-29.1 65-65 65zM407.58 579.89h-234c-35.9 0-65-29.1-65-65s29.1-65 65-65h234c35.9 0 65 29.1 65 65s-29.1 65-65 65zM256.58 838.89h-83c-35.9 0-65-29.1-65-65s29.1-65 65-65h83c35.9 0 65 29.1 65 65s-29.1 65-65 65zM429.58 838.89h-1c-35.9 0-65-29.1-65-65s29.1-65 65-65h1c35.9 0 65 29.1 65 65s-29.1 65-65 65zM713.96 396.72c-122.04 0-220.97 98.93-220.97 220.97s98.93 220.97 220.97 220.97 220.97-98.93 220.97-220.97S836 396.72 713.96 396.72zM837.9 561.91L689.88 715.26a30.078 30.078 0 0 1-21.38 9.19h-0.27c-7.97 0-15.63-3.17-21.27-8.81l-56.57-56.57c-11.75-11.75-11.75-30.79 0-42.54s30.79-11.75 42.54 0l34.92 34.91 126.76-131.32c11.54-11.96 30.58-12.29 42.54-0.75 11.95 11.54 12.29 30.58 0.75 42.54z"
-            />
+            <path d="M25 15.75V9a2 2 0 00-2-2H9a2 2 0 00-2 2v14a2 2 0 002 2h4.75" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            <path d="M25.108 20.792l-3.926 3.925a1 1 0 01-1.414 0L18 22.95" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            <path fill-rule="evenodd" clip-rule="evenodd" d="M13.855 14.818h-2.444l-.221 2.106h2.769c0 2.184-.078 3.627-.208 4.303-.169.754-.832 1.144-1.989 1.196-.299 0-.611-.026-.923-.052l-.234-.871c.312.026.624.052.949.052.767 0 1.209-.247 1.326-.715.13-.494.195-1.534.195-3.094h-2.834l.338-3.744h2.366V11.97h-2.561v-.82h3.471v3.667zm1.118 3.107v-5.213h3.783c.39-.702.715-1.43 1.001-2.197l.897.312a10.664 10.664 0 01-.975 1.885h1.69v5.213H18.6v1.26h3.341v.872H18.6V21h-.91v-.943h-3.289v-.871h3.289v-1.261h-2.717zm3.627-.793h1.924v-1.404H18.6v1.404zm-2.795 0h1.885v-1.404h-1.885v1.404zm0-3.627v1.443h1.885v-1.443h-1.885zm4.719 0H18.6v1.443h1.924v-1.443zm-4.875-2.64l.858-.272c.39.533.728 1.105 1.014 1.703l-.806.35a9.783 9.783 0 00-1.066-1.78z" fill="currentColor"/>
+            <path d="M11.411 14.818v-.15h-.135l-.014.134.149.016zm2.444 0v.15h.15v-.15h-.15zm-2.665 2.106l-.15-.016-.017.166h.167v-.15zm2.769 0h.15v-.15h-.15v.15zm-.208 4.303l.146.032.001-.004-.147-.028zm-1.989 1.196v.15h.007l-.007-.15zm-.923-.052l-.145.039.027.101.105.01.013-.15zm-.234-.871l.012-.15-.212-.018.055.207.145-.04zm2.275-.663l-.145-.038v.001l.145.037zm.195-3.094h.15v-.15h-.15v.15zm-2.834 0l-.15-.014-.014.164h.164v-.15zm.338-3.744v-.15h-.137l-.012.136.149.014zm2.366 0v.15h.15v-.15h-.15zm0-2.028h.15v-.15h-.15v.15zm-2.561 0h-.15v.15h.15v-.15zm0-.82v-.15h-.15v.15h.15zm3.471 0h.15v-.15h-.15v.15zm1.118 1.56v-.15h-.15v.15h.15zm0 5.214h-.15v.15h.15v-.15zm3.783-5.213v.15h.088l.043-.078-.131-.072zm1.001-2.197l.05-.142-.14-.048-.05.137.14.053zm.897.312l.139.056.06-.146-.15-.052-.049.142zm-.975 1.885l-.125-.083-.155.233h.28v-.15zm1.69 0h.15v-.15h-.15v.15zm0 5.213v.15h.15v-.15h-.15zm-2.769 0v-.15h-.15v.15h.15zm0 1.26h-.15v.15h.15v-.15zm3.341 0h.15v-.15h-.15v.15zm0 .872v.15h.15v-.15h-.15zm-3.341 0v-.15h-.15v.15h.15zm0 .943v.15h.15V21h-.15zm-.91 0h-.15v.15h.15V21zm0-.943h.15v-.15h-.15v.15zm-3.289 0h-.15v.15h.15v-.15zm0-.871v-.15h-.15v.15h.15zm3.289 0v.15h.15v-.15h-.15zm0-1.261h.15v-.15h-.15v.15zm2.834-.793v.15h.15v-.15h-.15zm-1.924 0h-.15v.15h.15v-.15zm1.924-1.404h.15v-.15h-.15v.15zm-1.924 0v-.15h-.15v.15h.15zm-.91 1.404v.15h.15v-.15h-.15zm-1.885 0h-.15v.15h.15v-.15zm1.885-1.404h.15v-.15h-.15v.15zm-1.885 0v-.15h-.15v.15h.15zm0-.78h-.15v.15h.15v-.15zm0-1.443v-.15h-.15v.15h.15zm1.885 1.443v.15h.15v-.15h-.15zm0-1.443h.15v-.15h-.15v.15zm.91 0v-.15h-.15v.15h.15zm1.924 0h.15v-.15h-.15v.15zM18.6 14.948h-.15v.15h.15v-.15zm1.924 0v.15h.15v-.15h-.15zm-4.017-4.355l.121-.089-.064-.087-.102.033.045.143zm-.858.273l-.045-.143-.202.064.127.169.12-.09zm1.872 1.43l.06.137.142-.062-.067-.14-.135.065zm-.806.35l-.136.063.061.134.135-.059-.06-.137zm-5.304 2.322h2.444v-.3h-2.444v.3zm-.072 1.971l.221-2.106-.298-.031-.221 2.106.298.031zm2.62-.165H11.19v.3h2.769v-.3zm-.06 4.481c.132-.692.21-2.15.21-4.331h-.3c0 2.185-.078 3.614-.205 4.274l.294.057zm-2.13 1.318c.591-.027 1.074-.14 1.435-.356.366-.22.6-.54.693-.957l-.292-.066a1.144 1.144 0 01-.555.765c-.302.18-.73.288-1.295.314l.014.3zm-.943-.053c.311.026.63.053.936.053v-.3c-.292 0-.597-.026-.91-.052l-.026.3zm-.366-.981l.234.87.29-.077-.234-.871-.29.078zm1.094-.137c-.318 0-.624-.026-.937-.052l-.025.3c.312.025.63.052.962.052v-.3zm1.18-.602a.661.661 0 01-.345.438c-.19.104-.465.164-.835.164v.3c.397 0 .727-.064.978-.2a.96.96 0 00.493-.629l-.29-.073zm.191-3.057c0 1.563-.066 2.584-.19 3.056l.29.076c.136-.516.2-1.576.2-3.132h-.3zm-2.684.15h2.834v-.3h-2.834v.3zm.189-3.908l-.338 3.744.298.027.338-3.744-.298-.027zm2.515-.136h-2.366v.3h2.366v-.3zm-.15-1.878v2.028h.3V11.97h-.3zm-2.411.15h2.561v-.3h-2.561v.3zm-.15-.97v.82h.3v-.82h-.3zm3.621-.15h-3.471v.3h3.471v-.3zm.15 3.817v-3.666h-.3v3.666h.3zm.818-2.106v5.213h.3v-5.213h-.3zm3.933-.15h-3.783v.3h3.783v-.3zm.86-2.1a15.839 15.839 0 01-.991 2.177l.262.146c.394-.71.722-1.445 1.01-2.218l-.28-.105zm1.087.223l-.897-.312-.098.283.897.312.098-.283zm-.9 2.11c.372-.556.701-1.203.99-1.912l-.278-.113a10.522 10.522 0 01-.96 1.859l.249.166zm1.566-.233h-1.69v.3h1.69v-.3zm.15 5.363v-5.213h-.3v5.213h.3zm-2.919.15h2.769v-.3H18.6v.3zm.15 1.11v-1.26h-.3v1.26h.3zm3.191-.15H18.6v.3h3.341v-.3zm.15 1.022v-.871h-.3v.87h.3zm-3.491.15h3.341v-.3H18.6v.3zm.15.793v-.943h-.3V21h.3zm-1.06.15h.91v-.3h-.91v.3zm-.15-1.093V21h.3v-.943h-.3zm-3.139.15h3.289v-.3h-3.289v.3zm-.15-1.021v.87h.3v-.87h-.3zm3.439-.15h-3.289v.3h3.289v-.3zm-.15-1.111v1.26h.3v-1.26h-.3zm-2.567.15h2.717v-.3h-2.717v.3zm5.551-1.093H18.6v.3h1.924v-.3zm-.15-1.254v1.404h.3v-1.404h-.3zm-1.774.15h1.924v-.3H18.6v.3zm.15 1.254v-1.404h-.3v1.404h.3zm-1.06-.15h-1.885v.3h1.885v-.3zm-.15-1.254v1.404h.3v-1.404h-.3zm-1.735.15h1.885v-.3h-1.885v.3zm.15 1.254v-1.404h-.3v1.404h.3zm0-2.184v-1.443h-.3v1.443h.3zm1.735-.15h-1.885v.3h1.885v-.3zm-.15-1.293v1.443h.3v-1.443h-.3zm-1.735.15h1.885v-.3h-1.885v.3zm2.795 0h1.924v-.3H18.6v.3zm.15 1.293v-1.443h-.3v1.443h.3zm1.774-.15H18.6v.3h1.924v-.3zm-.15-1.293v1.443h.3v-1.443h-.3zm-3.912-3.055l-.858.273.09.286.858-.273-.09-.286zm1.194 1.781a10.853 10.853 0 00-1.028-1.727l-.242.177c.384.525.717 1.09 1 1.68l.27-.13zm-.881.553l.806-.35-.12-.276-.806.351.12.275zm-1.246-1.828a9.636 9.636 0 011.05 1.754l.272-.126a9.934 9.934 0 00-1.082-1.808l-.24.18z" fill="currentColor"/>
           </svg>
           <svg
             v-else class="pb-danmaku danmaku-toggle"
-            viewBox="0 0 1024 1024" aria-hidden="true" focusable="false"
+            viewBox="3 3 26 26" fill="none" aria-hidden="true" focusable="false"
           >
-            <path
-              fill="currentColor"
-              d="M217.8 319.89h-48c-35.9 0-65-29.1-65-65s29.1-65 65-65h48c35.9 0 65 29.1 65 65s-29.1 65-65 65zM714.8 319.89h-322c-35.9 0-65-29.1-65-65s29.1-65 65-65h322c35.9 0 65 29.1 65 65s-29.1 65-65 65zM403.8 579.89h-234c-35.9 0-65-29.1-65-65s29.1-65 65-65h234c35.9 0 65 29.1 65 65s-29.1 65-65 65zM252.8 838.89h-83c-35.9 0-65-29.1-65-65s29.1-65 65-65h83c35.9 0 65 29.1 65 65s-29.1 65-65 65zM425.8 838.89h-1c-35.9 0-65-29.1-65-65s29.1-65 65-65h1c35.9 0 65 29.1 65 65s-29.1 65-65 65zM717.73 398.22c-122.04 0-220.97 98.93-220.97 220.97 0 122.04 98.93 220.97 220.97 220.97 122.04 0 220.97-98.93 220.97-220.97 0.01-122.04-98.93-220.97-220.97-220.97zM822 554.48l-165.25 171.2c-5.9 6.12-13.77 9.19-21.65 9.19-7.52 0-15.05-2.8-20.89-8.44-11.95-11.54-12.29-30.58-0.75-42.54l165.25-171.2c11.54-11.96 30.58-12.29 42.54-0.75 11.95 11.55 12.29 30.59 0.75 42.54z"
-            />
+            <path d="M25 13.75V9a2 2 0 00-2-2H9a2 2 0 00-2 2v14a2 2 0 002 2h4.75" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            <path fill-rule="evenodd" clip-rule="evenodd" d="M13.855 14.825h-2.444l-.221 2.105h2.769c0 2.184-.078 3.628-.208 4.303-.169.755-.832 1.145-1.989 1.197-.299 0-.611-.026-.923-.052l-.234-.872c.312.026.624.052.949.052.767 0 1.209-.247 1.326-.715.13-.494.195-1.534.195-3.093h-2.834l.338-3.745h2.366v-2.028h-2.561v-.819h3.471v3.667zm1.118 3.107v-5.213h3.783c.39-.702.715-1.43 1.001-2.197l.897.312a10.664 10.664 0 01-.975 1.885h1.69V16h-.845v-.265H18.6V16H18c-.105 0-.209.008-.31.024v-.29h-1.885v1.405h.39a1.99 1.99 0 00-.194.793h-1.028zM16 19.192H14.4v.872H16v-.872zm-.195-5.68v1.442h1.885v-1.443h-1.885zm4.719 0H18.6v1.442h1.924v-1.443zm-4.875-2.64l.858-.272c.39.533.728 1.104 1.014 1.703l-.806.35a9.783 9.783 0 00-1.066-1.78z" fill="currentColor"/>
+            <path d="M11.411 14.825v-.15h-.135l-.014.134.149.016zm2.444 0v.15h.15v-.15h-.15zM11.19 16.93l-.15-.015-.017.166h.167v-.15zm2.769 0h.15v-.15h-.15v.15zm-.208 4.303l.146.033.001-.004-.147-.029zm-1.989 1.197v.15h.007l-.007-.15zm-.923-.052l-.145.038.027.102.105.009.013-.15zm-.234-.872l.012-.149-.212-.018.055.206.145-.039zm2.275-.663l-.145-.038v.002l.145.037zm.195-3.093h.15v-.15h-.15v.15zm-2.834 0l-.15-.014-.014.163h.164v-.15zm.338-3.745v-.15h-.137l-.012.137.149.013zm2.366 0v.15h.15v-.15h-.15zm0-2.028h.15v-.15h-.15v.15zm-2.561 0h-.15v.15h.15v-.15zm0-.819v-.15h-.15v.15h.15zm3.471 0h.15v-.15h-.15v.15zm1.118 1.56v-.15h-.15v.15h.15zm0 5.213h-.15v.15h.15v-.15zm3.783-5.213v.15h.088l.043-.077-.131-.072zm1.001-2.197l.05-.141-.14-.048-.05.137.14.053zm.897.313l.139.056.06-.146-.15-.052-.049.142zm-.975 1.885l-.125-.084-.155.233h.28v-.15zm1.69 0h.15v-.15h-.15v.15zm0 3.281v.15h.15V16h-.15zm-.845 0h-.15v.15h.15V16zm0-.265h.15v-.15h-.15v.15zm-1.924 0v-.15h-.15v.15h.15zm0 .265v.15h.15V16h-.15zm-.91.024h-.15v.175l.173-.027-.023-.148zm0-.29h.15v-.15h-.15v.15zm-1.885 0v-.15h-.15v.15h.15zm0 1.405h-.15v.15h.15v-.15zm.39 0l.135.064.103-.215h-.238v.15zm-.194.793v.15h.145l.005-.146-.15-.005zM16 19.192h.15v-.15H16v.15zm-1.599 0v-.15h-.15v.15h.15zm0 .872h-.15v.15h.15v-.15zm1.599 0v.15h.15v-.15H16zm-.195-5.11h-.15v.15h.15v-.15zm0-1.443v-.15h-.15v.15h.15zm1.885 1.444v.15h.15v-.15h-.15zm0-1.444h.15v-.15h-.15v.15zm.91 0v-.15h-.15v.15h.15zm1.924 0h.15v-.15h-.15v.15zM18.6 14.956h-.15v.15h.15v-.15zm1.924 0v.15h.15v-.15h-.15zM16.507 10.6l.121-.09-.064-.086-.102.033.045.143zm-.858.273l-.045-.143-.202.063.127.17.12-.09zm1.872 1.43l.06.137.142-.062-.067-.14-.135.065zm-.806.35l-.136.063.061.134.135-.059-.06-.138zm-5.304 2.322h2.444v-.3h-2.444v.3zm-.072 1.971l.221-2.106-.298-.031-.221 2.106.298.031zm2.62-.166H11.19v.3h2.769v-.3zm-.06 4.482c.132-.692.21-2.15.21-4.332h-.3c0 2.186-.078 3.615-.205 4.275l.294.057zm-2.13 1.317c.591-.026 1.074-.14 1.435-.356.366-.219.6-.54.693-.957l-.292-.065a1.144 1.144 0 01-.555.765c-.302.18-.73.288-1.295.314l.014.3zm-.943-.052c.311.026.63.052.936.052v-.3c-.292 0-.597-.025-.91-.051l-.026.299zm-.366-.982l.234.871.29-.078-.234-.87-.29.077zm1.094-.137c-.318 0-.624-.025-.937-.051l-.025.299c.312.026.63.053.962.053v-.3zm1.18-.6a.661.661 0 01-.345.437c-.19.104-.465.163-.835.163v.3c.397 0 .727-.063.978-.2a.961.961 0 00.493-.628l-.29-.073zm.191-3.058c0 1.563-.066 2.583-.19 3.055l.29.077c.136-.516.2-1.576.2-3.133h-.3zm-2.684.15h2.834v-.3h-2.834v.3zm.189-3.908l-.338 3.744.298.027.338-3.744-.298-.027zm2.515-.137h-2.366v.3h2.366v-.3zm-.15-1.878v2.028h.3v-2.028h-.3zm-2.411.15h2.561v-.3h-2.561v.3zm-.15-.969v.82h.3v-.82h-.3zm3.621-.15h-3.471v.3h3.471v-.3zm.15 3.817v-3.666h-.3v3.665h.3zm.818-2.106v5.213h.3v-5.213h-.3zm3.933-.15h-3.783v.3h3.783v-.3zm.86-2.1a15.84 15.84 0 01-.991 2.177l.262.145c.394-.71.722-1.444 1.01-2.217l-.28-.105zm1.087.223l-.897-.312-.098.283.897.312.098-.283zm-.9 2.11c.372-.556.701-1.203.99-1.912l-.278-.113a10.52 10.52 0 01-.96 1.858l.249.167zm1.566-.233h-1.69v.3h1.69v-.3zm.15 3.431v-3.281h-.3V16h.3zm-.995.15h.845v-.3h-.845v.3zm-.15-.415V16h.3v-.265h-.3zm-1.774.15h1.924v-.3H18.6v.3zm.15.115v-.265h-.3V16h.3zm-.75.15h.6v-.3H18v.3zm-.287.022c.093-.014.19-.022.287-.022v-.3c-.113 0-.224.009-.333.026l.046.296zm-.173-.438v.29h.3v-.29h-.3zm-1.735.15h1.885v-.3h-1.885v.3zm.15 1.255v-1.404h-.3v1.404h.3zm.24-.15h-.39v.3h.39v-.3zm-.044.947a1.84 1.84 0 01.179-.733l-.27-.13c-.125.26-.199.55-.209.853l.3.01zm-1.178.145h1.028v-.3h-1.028v.3zm1.027.962H14.4v.3H16v-.3zm-1.749.15v.87h.3v-.87h-.3zm.15 1.02H16v-.3H14.4v.3zm1.749-.15v-.87h-.3v.87h.3zm-.195-5.108V13.51h-.3v1.444h.3zm1.735-.15h-1.885v.3h1.885v-.3zm-.15-1.293v1.442h.3v-1.443h-.3zm-1.735.15h1.885v-.3h-1.885v.3zm2.795 0h1.924v-.3H18.6v.3zm.15 1.292v-1.443h-.3v1.444h.3zm1.774-.15H18.6v.3h1.924v-.3zm-.15-1.293v1.444h.3V13.51h-.3zm-3.912-3.054l-.858.272.09.286.858-.273-.09-.286zm1.194 1.78a10.857 10.857 0 00-1.028-1.726l-.242.177c.384.525.717 1.09 1 1.68l.27-.13zm-.881.554l.806-.351-.12-.275-.806.35.12.276zm-1.246-1.829a9.633 9.633 0 011.05 1.754l.272-.125a9.934 9.934 0 00-1.082-1.808l-.24.18z" fill="currentColor"/>
+            <path fill-rule="evenodd" clip-rule="evenodd" d="M20 17.15A2.85 2.85 0 0017.15 20v3A2.85 2.85 0 0020 25.85h3A2.85 2.85 0 0025.85 23v-3A2.85 2.85 0 0023 17.15h-3zm-1.15 2.902V23c0 .635.515 1.15 1.15 1.15h2.948l-4.098-4.098zm5.3 2.896V20A1.15 1.15 0 0023 18.85h-2.948l4.098 4.098z" fill="currentColor"/>
           </svg>
         </button>
         <button
           type="button" class="pb-word pb-secondary pb-icon"
           aria-label="弹幕设置" title="弹幕设置" @click="soon('弹幕设置')"
         >
-          <!-- 弹幕设置：气泡 + 六边形螺母，与开关两态同系列、同尺寸。 -->
-          <svg class="pb-danmaku danmaku-settings" viewBox="0 0 1024 1024" aria-hidden="true" focusable="false">
-            <path
-              fill="currentColor"
-              d="M226.58 320.39h-48c-35.9 0-65-29.1-65-65s29.1-65 65-65h48c35.9 0 65 29.1 65 65s-29.1 65-65 65zM723.58 320.39h-322c-35.9 0-65-29.1-65-65s29.1-65 65-65h322c35.9 0 65 29.1 65 65s-29.1 65-65 65zM402.58 580.39h-224c-35.9 0-65-29.1-65-65s29.1-65 65-65h224c35.9 0 65 29.1 65 65s-29.1 65-65 65zM251.58 839.39h-73c-35.9 0-65-29.1-65-65s29.1-65 65-65h73c35.9 0 65 29.1 65 65s-29.1 65-65 65zM424.58 839.39h-1c-35.9 0-65-29.1-65-65s29.1-65 65-65h1c35.9 0 65 29.1 65 65s-29.1 65-65 65zM954.82 588.59l-93.4-161.78a59.189 59.189 0 0 0-51.27-29.6h-186.8a59.201 59.201 0 0 0-51.27 29.6l-93.4 161.78a59.225 59.225 0 0 0 0 59.2l93.4 161.78a59.189 59.189 0 0 0 51.27 29.6h186.81c21.15 0 40.69-11.28 51.27-29.6l93.4-161.78a59.2 59.2 0 0 0-0.01-59.2z m-238.07 95.78c-36.55 0-66.18-29.63-66.18-66.18 0-36.55 29.63-66.18 66.18-66.18 36.55 0 66.18 29.63 66.18 66.18 0 36.55-29.63 66.18-66.18 66.18z"
-            />
+          <!-- 弹幕设置：气泡 + 右下角齿轮，与开关两态同系列、同尺寸。 -->
+          <svg
+            class="pb-danmaku danmaku-settings"
+            viewBox="3 3 26 26" fill="none" aria-hidden="true" focusable="false"
+          >
+            <path d="M25 13.75V9a2 2 0 00-2-2H9a2 2 0 00-2 2v14a2 2 0 002 2h4.75" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            <path fill-rule="evenodd" clip-rule="evenodd" d="M13.855 14.817h-2.444l-.221 2.106h2.769c0 2.184-.078 3.627-.208 4.303-.169.754-.832 1.144-1.989 1.196-.299 0-.611-.026-.923-.052l-.234-.87c.312.025.624.051.949.051.767 0 1.209-.247 1.326-.715.13-.494.195-1.534.195-3.094h-2.834l.338-3.744h2.366V11.97h-2.561v-.819h3.471v3.666zm1.118 3.107v-5.213h3.783c.39-.702.715-1.43 1.001-2.197l.897.312a10.664 10.664 0 01-.975 1.885h1.69V17h-.845v-1.273H18.6v1.313c-.54.11-1 .436-1.286.884h-2.341zM17 19.185h-2.599v.871H17v-.871zm-1.195-2.054h1.885v-1.404h-1.885v1.404zm0-3.627v1.443h1.885v-1.443h-1.885zm4.719 0H18.6v1.443h1.924v-1.443zm-4.875-2.639l.858-.273c.39.533.728 1.105 1.014 1.703l-.806.351a9.783 9.783 0 00-1.066-1.78z" fill="currentColor"/>
+            <path d="M11.411 14.817v-.15h-.135l-.014.135.149.015zm2.444 0v.15h.15v-.15h-.15zm-2.665 2.106l-.15-.015-.017.165h.167v-.15zm2.769 0h.15v-.15h-.15v.15zm-.208 4.303l.146.033.001-.005-.147-.028zm-1.989 1.196v.15h.007l-.007-.15zm-.923-.052l-.145.039.027.102.105.009.013-.15zm-.234-.87l.012-.15-.212-.018.055.206.145-.039zm2.275-.664l-.145-.038v.002l.145.036zm.195-3.094h.15v-.15h-.15v.15zm-2.834 0l-.15-.013-.014.163h.164v-.15zm.338-3.744v-.15h-.137l-.012.137.149.013zm2.366 0v.15h.15v-.15h-.15zm0-2.028h.15v-.15h-.15v.15zm-2.561 0h-.15v.15h.15v-.15zm0-.819v-.15h-.15v.15h.15zm3.471 0h.15v-.15h-.15v.15zm1.118 1.56v-.15h-.15v.15h.15zm0 5.213h-.15v.15h.15v-.15zm3.783-5.213v.15h.088l.043-.077-.131-.073zm1.001-2.197l.05-.141-.14-.049-.05.138.14.052zm.897.312l.139.057.06-.147-.15-.052-.049.142zm-.975 1.885l-.125-.083-.155.233h.28v-.15zm1.69 0h.15v-.15h-.15v.15zm0 4.289v.15h.15V17h-.15zm-.845 0h-.15v.15h.15V17zm0-1.273h.15v-.15h-.15v.15zm-1.924 0v-.15h-.15v.15h.15zm0 1.313l.03.147.12-.024v-.123h-.15zm-1.286.884v.15h.082l.044-.07-.126-.08zM17 19.185h.15v-.15H17v.15zm-2.599 0v-.15h-.15v.15h.15zm0 .871h-.15v.15h.15v-.15zm2.599 0v.15h.15v-.15H17zm.69-2.925v.15h.15v-.15h-.15zm-1.885 0h-.15v.15h.15v-.15zm1.885-1.404h.15v-.15h-.15v.15zm-1.885 0v-.15h-.15v.15h.15zm0-.78h-.15v.15h.15v-.15zm0-1.443v-.15h-.15v.15h.15zm1.885 1.443v.15h.15v-.15h-.15zm0-1.443h.15v-.15h-.15v.15zm.91 0v-.15h-.15v.15h.15zm1.924 0h.15v-.15h-.15v.15zM18.6 14.947h-.15v.15h.15v-.15zm1.924 0v.15h.15v-.15h-.15zm-4.017-4.355l.121-.088-.064-.088-.102.033.045.143zm-.858.273l-.045-.143-.202.064.127.17.12-.09zm1.872 1.43l.06.138.142-.062-.067-.14-.135.064zm-.806.351l-.136.063.061.133.135-.058-.06-.138zm-5.304 2.321h2.444v-.3h-2.444v.3zm-.072 1.972l.221-2.106-.298-.031-.221 2.105.298.032zm2.62-.166H11.19v.3h2.769v-.3zm-.06 4.482c.132-.693.21-2.15.21-4.332h-.3c0 2.186-.078 3.615-.205 4.275l.294.056zm-2.13 1.317c.591-.027 1.074-.14 1.435-.356.366-.22.6-.54.693-.957l-.292-.066a1.144 1.144 0 01-.555.766c-.302.18-.73.288-1.295.313l.014.3zm-.943-.052c.311.026.63.052.936.052v-.3c-.292 0-.597-.025-.91-.051l-.026.299zm-.366-.982l.234.871.29-.078-.234-.87-.29.077zm1.094-.137c-.318 0-.624-.025-.937-.051l-.025.299c.312.025.63.052.962.052v-.3zm1.18-.601a.661.661 0 01-.345.437c-.19.104-.465.164-.835.164v.3c.397 0 .727-.063.978-.2a.961.961 0 00.493-.629l-.29-.072zm.191-3.058c0 1.564-.066 2.584-.19 3.056l.29.076c.136-.516.2-1.576.2-3.132h-.3zm-2.684.15h2.834v-.3h-2.834v.3zm.189-3.907l-.338 3.744.298.027.338-3.744-.298-.027zm2.515-.137h-2.366v.3h2.366v-.3zm-.15-1.878v2.028h.3V11.97h-.3zm-2.411.15h2.561v-.3h-2.561v.3zm-.15-.969v.82h.3v-.82h-.3zm3.621-.15h-3.471v.3h3.471v-.3zm.15 3.816v-3.666h-.3v3.666h.3zm.818-2.106v5.213h.3v-5.213h-.3zm3.933-.15h-3.783v.3h3.783v-.3zm.86-2.1a15.845 15.845 0 01-.991 2.177l.262.146c.394-.71.722-1.445 1.01-2.218l-.28-.104zm1.087.223l-.897-.311-.098.283.897.312.098-.284zm-.9 2.11c.372-.556.701-1.202.99-1.911l-.278-.113a10.518 10.518 0 01-.96 1.858l.249.166zm1.566-.233h-1.69v.3h1.69v-.3zm.15 4.439v-4.289h-.3V17h.3zm-.995.15h.845v-.3h-.845v.3zm-.15-1.423V17h.3v-1.273h-.3zm-1.774.15h1.924v-.3H18.6v.3zm.15 1.163v-1.313h-.3v1.313h.3zm-1.31.965a1.852 1.852 0 011.19-.818l-.06-.294a2.152 2.152 0 00-1.383.95l.253.162zm-2.467.07h2.34v-.3h-2.34v.3zm2.027.96h-2.599v.3H17v-.3zm-2.749.15v.871h.3v-.87h-.3zm.15 1.021H17v-.3h-2.599v.3zm2.749-.15v-.806h-.3v.806h.3zm0-.806v-.065h-.3v.065h.3zm.54-2.269h-1.885v.3h1.885v-.3zm-.15-1.254v1.404h.3v-1.404h-.3zm-1.735.15h1.885v-.3h-1.885v.3zm.15 1.254v-1.404h-.3v1.404h.3zm0-2.184v-1.443h-.3v1.443h.3zm1.735-.15h-1.885v.3h1.885v-.3zm-.15-1.293v1.443h.3v-1.443h-.3zm-1.735.15h1.885v-.3h-1.885v.3zm2.795 0h1.924v-.3H18.6v.3zm.15 1.293v-1.443h-.3v1.443h.3zm1.774-.15H18.6v.3h1.924v-.3zm-.15-1.293v1.443h.3v-1.443h-.3zm-3.912-3.055l-.858.273.09.286.858-.273-.09-.286zm1.194 1.781a10.853 10.853 0 00-1.028-1.726l-.242.177c.384.525.717 1.089 1 1.679l.27-.13zm-.881.554l.806-.351-.12-.275-.806.35.12.276zm-1.246-1.829a9.637 9.637 0 011.05 1.754l.272-.126a9.935 9.935 0 00-1.082-1.808l-.24.18z" fill="currentColor"/>
+            <path d="M22 22l-3 3" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+            <path fill-rule="evenodd" clip-rule="evenodd" d="M23.854 18.025a2.5 2.5 0 102.121 2.121l-.914.915a1.5 1.5 0 01-2.122-2.122l.915-.914z" fill="currentColor"/>
           </svg>
         </button>
 
@@ -607,7 +693,23 @@ function onSeek(event: MouseEvent) {
         </span>
 
         <button type="button" class="pb-btn pb-secondary" aria-label="画中画" @click="emit('pip')">
-          <ImIcon name="pip" :size="18" />
+          <!-- 小窗（画中画）：播放器框 + 右下角小窗 + 左上进入箭头。
+               与弹幕三颗同一套 32 网格图形，viewBox 同样收紧到 3 3 26 26 保证视觉大小一致。 -->
+          <svg class="pb-line" viewBox="3 3 26 26" fill="none" aria-hidden="true" focusable="false">
+            <path
+              d="M25 13.75V9a2 2 0 00-2-2H9a2 2 0 00-2 2v14a2 2 0 002 2h4.75"
+              stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+            />
+            <rect
+              x="18" y="18" width="7" height="7" rx="2"
+              stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+            />
+            <path
+              fill-rule="evenodd" clip-rule="evenodd"
+              d="M12.1 10.899a.85.85 0 10-1.201 1.202l2.549 2.549H11.5a.85.85 0 000 1.7h3a1.85 1.85 0 001.85-1.85v-3a.85.85 0 00-1.7 0v1.948l-2.55-2.549z"
+              fill="currentColor"
+            />
+          </svg>
         </button>
 
         <span
@@ -620,7 +722,27 @@ function onSeek(event: MouseEvent) {
             :title="props.player.muted ? '取消静音' : '静音'"
             @click="onVolumeClick" @focus="hoverVolume(true)"
           >
-            <ImIcon :name="props.player.muted ? 'mute' : 'volume'" :size="18" />
+            <!-- 音量 / 静音：喇叭形状两态共用，差别只在右侧是声波还是叉。 -->
+            <svg
+              v-if="props.player.muted" class="pb-line"
+              viewBox="3 3 26 26" fill="none" aria-hidden="true" focusable="false"
+            >
+              <path
+                d="M5.5 12h5l6.5-5.5v19l-6.5-5.5h-5z"
+                stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+              />
+              <path d="M22 13l6 6M28 13l-6 6" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+            </svg>
+            <svg
+              v-else class="pb-line"
+              viewBox="3 3 26 26" fill="none" aria-hidden="true" focusable="false"
+            >
+              <path
+                d="M5.5 12h5l6.5-5.5v19l-6.5-5.5h-5z"
+                stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+              />
+              <path d="M22.5 11.5a6 6 0 010 9" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+            </svg>
           </button>
           <div
             v-if="openPop === 'volume'" class="pb-pop pb-pop-volume" role="group" aria-label="音量"
@@ -635,10 +757,21 @@ function onSeek(event: MouseEvent) {
         </span>
 
         <button type="button" class="pb-btn pb-secondary" aria-label="循环播放" @click="soon('循环播放')">
-          <ImIcon name="loop" :size="18" />
+          <!-- 循环播放：同一套 32 网格，viewBox 收紧口径与弹幕三颗相同。 -->
+          <svg class="pb-line" viewBox="3 3 26 26" fill="none" aria-hidden="true" focusable="false">
+            <path
+              d="M15.986 6.835c1.502 0 2.918.368 4.163 1.018l-2.59-2.59-1.573 1.572zm0 0a9 9 0 00-7.981 13.163m7.981 4.837a8.96 8.96 0 01-4.163-1.019l2.59 2.591 1.573-1.572zm0 0a9 9 0 007.982-13.163"
+              stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+            />
+          </svg>
         </button>
         <button type="button" class="pb-btn" aria-label="全屏" @click="emit('fullscreen')">
-          <ImIcon name="expand" :size="18" />
+          <svg class="pb-line" viewBox="3 3 26 26" fill="none" aria-hidden="true" focusable="false">
+            <path
+              d="M6 12V8.5A2.5 2.5 0 018.5 6H12M20 6h3.5A2.5 2.5 0 0126 8.5V12M26 20v3.5a2.5 2.5 0 01-2.5 2.5H20M12 26H8.5A2.5 2.5 0 016 23.5V20"
+              stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+            />
+          </svg>
         </button>
       </div>
     </div>
@@ -684,7 +817,8 @@ function onSeek(event: MouseEvent) {
     <InfoLayer
       v-if="props.active && !props.clearUi"
       :author="props.item.author.display_name || `用户${props.item.author.handle}`" :caption="props.caption"
-      :tags="props.tags" :expanded="props.expanded" :poi="props.item.poi"
+      :tags="props.tags" :declarations="props.declarations || []"
+      :expanded="props.expanded" :poi="props.item.poi"
       :published-at="props.item.published_at"
       :decentralized="props.item.origin === 'external_direct'"
       :danmaku="props.item.type === 'video'"
@@ -705,7 +839,22 @@ function onSeek(event: MouseEvent) {
           :aria-label="galleryPlaying ? '暂停轮播' : '自动轮播'"
           :aria-pressed="galleryPlaying" @click="toggleGalleryPlay"
         >
-          <ImIcon :name="galleryPlaying ? 'pause' : 'play'" :size="18" />
+          <!-- 图集轮播的播放 / 暂停：与视频控制条同一套 32 网格字形。 -->
+          <svg
+            v-if="galleryPlaying" class="pb-line"
+            viewBox="3 3 26 26" fill="none" aria-hidden="true" focusable="false"
+          >
+            <path d="M12 7v18M20 7v18" stroke="currentColor" stroke-width="2" stroke-linecap="round" />
+          </svg>
+          <svg
+            v-else class="pb-line"
+            viewBox="3 3 26 26" fill="none" aria-hidden="true" focusable="false"
+          >
+            <path
+              d="M11.5 8L24.5 16l-13 8z"
+              stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+            />
+          </svg>
         </button>
         <span class="pb-spacer" />
         <button
@@ -723,7 +872,12 @@ function onSeek(event: MouseEvent) {
           <span class="pb-switch" /><span>清屏</span>
         </button>
         <button type="button" class="pb-btn" aria-label="全屏" @click="toggleImageFullscreen">
-          <ImIcon name="expand" :size="18" />
+          <svg class="pb-line" viewBox="3 3 26 26" fill="none" aria-hidden="true" focusable="false">
+            <path
+              d="M6 12V8.5A2.5 2.5 0 018.5 6H12M20 6h3.5A2.5 2.5 0 0126 8.5V12M26 20v3.5a2.5 2.5 0 01-2.5 2.5H20M12 26H8.5A2.5 2.5 0 016 23.5V20"
+              stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"
+            />
+          </svg>
         </button>
       </div>
     </div>
@@ -906,6 +1060,18 @@ function onSeek(event: MouseEvent) {
 /* 图片条没有播放/时间/弹幕，用弹性空档把右侧的通用开关顶到右端。 */
 .pb-spacer { flex: 1 1 auto; }
 .player-bar--image { padding: 0 10px; }
+/* 无操作 1.5 秒后的淡出：**只压暗下方这条功能条**，右侧操作栏、作者信息、图集指示器都不动 ——
+   它们本来就不抢视线，压暗反而看不清是谁的作品、有多少赞。
+   不隐藏也不禁用点击：观众想看控件时动一下鼠标就回来。 */
+.player-bar {
+  transition: opacity 240ms ease;
+}
+.item.is-idle .player-bar {
+  opacity: 0.22;
+}
+@media (prefers-reduced-motion: reduce) {
+  .player-bar { transition: none; }
+}
 .player-bar--image .pb-row { height: 44px; }
 .pb-btn {
   flex: none;
@@ -936,7 +1102,8 @@ function onSeek(event: MouseEvent) {
   border: 0;
   border-radius: 8px;
   background: transparent;
-  color: var(--vp-im-text-secondary);
+  /* 清晰度 / 倍速也走控制条主色：与两侧图标统一，开态由 .pb-word.on 覆盖成品牌粉。 */
+  color: var(--vp-im-text-primary);
   font-size: 13px;
   cursor: pointer;
 }
@@ -945,6 +1112,8 @@ function onSeek(event: MouseEvent) {
 .pb-word.pb-icon { display: grid; place-items: center; padding: 0; }
 /* 开 / 关 / 设置三颗设计稿图标共用一个尺寸，保证视觉大小完全一致。 */
 .pb-word .pb-danmaku { display: block; width: 18px; height: 18px; }
+/* 控制条里内联的 32 网格图标（小窗 / 循环）：与弹幕三颗同尺寸，避免 ImIcon 的 24 格与它们混排时高低不一。 */
+.pb-line { display: block; width: 18px; height: 18px; }
 .pb-word.on { color: var(--vp-im-accent); }
 .pb-input {
   position: relative;
@@ -1023,7 +1192,8 @@ function onSeek(event: MouseEvent) {
   padding: 0 6px;
   border: 0;
   background: transparent;
-  color: var(--vp-im-text-secondary);
+  /* 连播 / 清屏的文字也走控制条主色：开关状态靠左侧滑块（粉色 / 灰色）区分，不靠文字深浅。 */
+  color: var(--vp-im-text-primary);
   font-size: 12px;
   cursor: pointer;
 }
@@ -1046,7 +1216,6 @@ function onSeek(event: MouseEvent) {
   background: #fff;
   transition: transform var(--vp-im-motion-standard) var(--vp-ease-out);
 }
-.pb-toggle.on { color: var(--vp-im-text-primary); }
 .pb-toggle.on .pb-switch { background: var(--vp-im-accent); }
 .pb-toggle.on .pb-switch::after { transform: translateX(10px); }
 .pb-anchor { position: relative; display: inline-flex; flex: none; }

@@ -24,6 +24,13 @@ const props = defineProps<{
 // 与信息层一致的作者称呼：display_name 缺省时回落「用户 + 夜街号」，
 // 纯数字夜街号直接读出来认不出是谁（useFeed.ts 的约定）。
 const authorName = computed(() => props.item.author.display_name || `用户${props.item.author.handle}`)
+// 无头像时的占位：昵称首字 + 固定色相底（与评论列表同一套算法，同一个人颜色不变）。
+const authorInitial = computed(() => authorName.value.slice(0, 1).toUpperCase())
+function avatarTint(id: number) {
+  if (!id) return undefined
+  const hue = (id * 47) % 360
+  return { background: `hsl(${hue} 30% 26%)`, color: `hsl(${hue} 55% 78%)` }
+}
 
 const emit = defineEmits<{
   like: []
@@ -146,7 +153,13 @@ onBeforeUnmount(() => {
         class="avatar-link" :to="`/creator/${props.item.author.handle}`"
         :aria-label="`查看 ${authorName} 的主页`"
       >
-        <img class="avatar" :src="props.avatar" :alt="`${props.item.author.handle} 的头像`" />
+        <img v-if="props.avatar" class="avatar" :src="props.avatar" :alt="`${authorName} 的头像`" />
+        <!-- 没有头像：昵称首字 + 按用户 id 取的色相底，与个人主页的占位一致；
+             不再回退到 /demo 演示照片（同一个人不该在视频页变成另一个人）。 -->
+        <span
+          v-else class="avatar avatar-fallback" :style="avatarTint(props.item.author.id)"
+          aria-hidden="true"
+        >{{ authorInitial }}</span>
       </NuxtLink>
       <button
         type="button" class="follow" :class="{ following: props.following }"
@@ -259,6 +272,15 @@ onBeforeUnmount(() => {
 /* 头像整块是可点的链接，占满 50px 头像盒；hover 只把描边染成品牌粉，不加底框。 */
 .avatar-link { display: block; width: 100%; height: 100%; border-radius: 50%; cursor: pointer; }
 .avatar-link:hover .avatar { border-color: var(--vp-im-accent); }
+/* 首字占位：与 img 同尺寸同描边，文字居中；底色由 avatarTint() 按用户 id 生成。 */
+.avatar-fallback {
+  display: grid;
+  place-items: center;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1;
+  user-select: none;
+}
 .follow {
   position: absolute;
   left: 50%;

@@ -2,8 +2,14 @@
 // 「安全验证」弹窗：只在点击登录 / 注册 / 发验证码 / 保存密码之后出现，
 // 不占表单位置。四家服务商各自加载官方脚本，结果交给 useCaptcha 继续原提交。
 import { useCaptcha, type CaptchaPayload } from '~/composables/useCaptcha'
+import { CAPTCHA_CSS } from './captchaStyles'
 
 const { dialog, settle } = useCaptcha()
+
+// 样式随本组件一起下发：弹窗打开时才注入 <head>，关闭（组件卸载）时自动摘掉。
+// 不写成组件内的 scoped 样式块，否则每个页面都会多一条本组件的样式请求
+// （dev 下是一条 link，生产是独立 CSS），与「未启用时零加载」目标冲突。
+useHead({ style: [{ innerHTML: CAPTCHA_CSS }] })
 
 const host = ref<HTMLElement | null>(null)
 const label = ref('')
@@ -146,6 +152,13 @@ watch(() => `${dialog.value.open}:${dialog.value.nonce}:${attempt.value}`, () =>
   else teardown()
 })
 
+// 组件是按需挂载的（app.vue 里 v-if + 异步 chunk），创建时 open 可能已经是 true：
+// 那种情况下 watch 不会触发，而 nextTick 又早于异步组件真正插进 DOM（host 还是 null），
+// 所以在 mounted 里补一次首挂。
+onMounted(() => {
+  if (dialog.value.open) void mountWidget()
+})
+
 function retry() {
   attempt.value += 1
 }
@@ -184,101 +197,3 @@ function cancel() {
     </div>
   </Teleport>
 </template>
-
-<style scoped>
-.captcha-mask {
-  position: fixed;
-  inset: 0;
-  z-index: 80;
-  display: grid;
-  place-items: center;
-  padding: 16px;
-  background: rgba(6, 6, 10, 0.62);
-  backdrop-filter: blur(2px);
-}
-/* 白卡：四家的组件本身都是浅色底，套深色壳会显得割裂。 */
-.captcha-card {
-  width: min(420px, calc(100vw - 32px));
-  box-sizing: border-box;
-  padding: 20px 22px 16px;
-  border-radius: 16px;
-  background: #fff;
-  color: #18181b;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.36);
-}
-.captcha-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-.captcha-head h2 {
-  margin: 0;
-  font-size: 17px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
-}
-.captcha-close {
-  width: 28px;
-  height: 28px;
-  display: grid;
-  place-items: center;
-  border: 0;
-  border-radius: 8px;
-  background: transparent;
-  color: #71717a;
-  font-size: 20px;
-  line-height: 1;
-  cursor: pointer;
-}
-.captcha-close:hover { background: #f4f4f5; color: #18181b; }
-.captcha-tip {
-  margin: 8px 0 16px;
-  font-size: 13px;
-  line-height: 1.6;
-  color: #52525b;
-}
-.captcha-host {
-  display: grid;
-  place-items: center;
-  gap: 8px;
-  min-height: 78px;
-}
-.captcha-mount { display: grid; place-items: center; }
-.captcha-loading { font-size: 13px; color: #71717a; }
-.captcha-error {
-  margin: 10px 0 0;
-  font-size: 12px;
-  color: #c8322b;
-}
-.captcha-retry {
-  margin-left: 8px;
-  padding: 0;
-  border: 0;
-  background: transparent;
-  color: #c8322b;
-  font-size: 12px;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-  cursor: pointer;
-}
-.captcha-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-top: 14px;
-}
-.captcha-brand {
-  font-size: 11px;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: #a1a1aa;
-}
-.captcha-cancel {
-  border: 0;
-  background: transparent;
-  color: #52525b;
-  font-size: 12px;
-  cursor: pointer;
-}
-.captcha-cancel:hover { color: #18181b; }
-</style>

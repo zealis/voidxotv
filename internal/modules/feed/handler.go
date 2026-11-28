@@ -82,6 +82,11 @@ func (h *Handler) creator(w http.ResponseWriter, r *http.Request) {
 			profile.AvatarURL = url
 		}
 	}
+	if profile.BackgroundKey != "" && h.store != nil {
+		if url, err := h.store.MediaURL(r.Context(), profile.BackgroundKey); err == nil {
+			profile.BackgroundURL = url
+		}
+	}
 	rows, err := h.repo.ListByHandle(r.Context(), handle, 0, 24)
 	if err != nil {
 		h.fail(w, r, err)
@@ -97,6 +102,7 @@ func (h *Handler) creator(w http.ResponseWriter, r *http.Request) {
 		}
 		items = append(items, item)
 	}
+	h.enrichListMeta(r.Context(), items)
 	h.attachAvatars(r.Context(), items)
 	w.Header().Set("Cache-Control", "public, max-age=60, stale-while-revalidate=300")
 	httpserver.JSON(w, http.StatusOK, map[string]any{
@@ -196,6 +202,8 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 		items = append(items, item)
 	}
 
+	h.enrichListMeta(r.Context(), items)
+
 	// 游标必须来自最后一条「数据行」而非最后一条成功组装的条目，
 	// 否则跳过的条目会导致重复或漏条。
 	var next any
@@ -289,6 +297,66 @@ func (h *Handler) detail(w http.ResponseWriter, r *http.Request) {
 	httpserver.JSON(w, http.StatusOK, single[0])
 }
 
+// enrichListMeta 给一批列表条目批量补话题与内容声明。
+//
+// 为什么不是放进 compose：compose 是逐条调用的，在里面查会变成 N+1。
+// 这里按 ID 一次 ANY 查询，两条 SQL 固定、与条数无关（PERFORMANCE.md）。
+// 列表 / 创作者主页都要走一遍 —— 此前只有 full（详情）带这两个字段，
+// 首页与连播只能靠前端从 description 里抠 `#话题`，作者在「发布设置」里选的话题/声明就漏了。
+func (h *Handler) enrichListMeta(ctx context.Context, items []Item) {
+	if len(items) == 0 {
+		return
+	}
+	ids := make([]int64, 0, len(items))
+	for _, item := range items {
+		ids = append(ids, item.ID)
+	}
+	if tags, err := h.repo.TagsFor(ctx, ids); err == nil {
+		for i := range items {
+			items[i].Tags = tags[items[i].ID]
+		}
+	} else {
+		h.log.Warn("feed: load list tags", "error", err)
+	}
+	if declarations, err := h.content.LabelsFor(ctx, ids); err == nil {
+		for i := range items {
+			items[i].Declarations = declarations[items[i].ID]
+		}
+	} else {
+		h.log.Warn("feed: load list declarations", "error", err)
+	}
+	// 位置（§8 发布设置）同样只有详情在查，列表/创作者页补齐 —— 否则同一个作品
+	// 从首页点进去前后「位置」时有时无。
+	rows, err := h.repo.DB().Query(ctx,
+		`SELECT id, poi FROM contents WHERE id = ANY($1::bigint[])`, ids)
+	if err != nil {
+		h.log.Warn("feed: load list poi", "error", err)
+		return
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id int64
+		var raw []byte
+		if err := rows.Scan(&id, &raw); err != nil {
+			h.log.Warn("feed: scan list poi", "error", err)
+			continue
+		}
+		if len(raw) == 0 || string(raw) == "{}" || string(raw) == "null" {
+			continue
+		}
+		var poi POI
+		if json.Unmarshal(raw, &poi) != nil || poi.Name == "" {
+			continue
+		}
+		for i := range items {
+			if items[i].ID == id {
+				items[i].POI = &poi
+				break
+			}
+		}
+	}
+}
+
 // Compose builds the public item for a listing row. Search and category pages
 // reuse it so poster/HLS/HEVC rules never diverge between surfaces.
 func (h *Handler) Compose(ctx context.Context, entry Entry, full bool) (Item, error) {
@@ -313,6 +381,16 @@ func (h *Handler) compose(ctx context.Context, entry row, full bool) (Item, erro
 			if json.Unmarshal(raw, &poi) == nil && poi.Name != "" {
 				item.POI = &poi
 			}
+		}
+		if tags, err := h.repo.TagsFor(ctx, []int64{entry.ID}); err == nil {
+			item.Tags = tags[entry.ID]
+		} else {
+			h.log.Warn("feed: load detail tags", "content_id", entry.ID, "error", err)
+		}
+		if declarations, err := h.content.LabelsFor(ctx, []int64{entry.ID}); err == nil {
+			item.Declarations = declarations[entry.ID]
+		} else {
+			h.log.Warn("feed: load detail declarations", "content_id", entry.ID, "error", err)
 		}
 	}
 

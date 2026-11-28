@@ -9,6 +9,10 @@ interface CreatorProfile {
   verified_creator?: boolean
   bio: string
   avatar_url: string
+  /** 自定义背景（签名地址，空表示没上传）；与 background_preset 二选一优先。 */
+  background_url?: string
+  /** 预设背景编号 1–5。 */
+  background_preset?: number
   content_count: number
   like_count: number
   following_count: number
@@ -36,9 +40,14 @@ const { data, error } = await useAsyncData(
 const profile = computed(() => data.value?.data.profile || null)
 // 补零后的夜街号：优先用接口返回的 handle，URL 里是 34 时也能显示成 000034。
 const nightId = computed(() => profile.value?.handle || padNightId(handle.value))
+// 称呼与「我」页同口径：display_name 优先，缺省回退「用户 + 夜街号」。
+const displayName = computed(() => profile.value?.display_name || `用户${nightId.value}`)
 const items = computed(() => data.value?.data.items || [])
+// 背景图：自定义优先、其次预设；两者都没有还保留默认渐变。
+const backgroundUrl = computed(() => backgroundUrlOf(profile.value))
 
 // 公开作品按「我」页的卡片口径映射，供同一套分区 / 网格样式复用。
+// 视频链接带上作者范围（?author=），详情页据此在 TA 的作品之间上下滑动。
 const query = ref('')
 const cards = computed(() => {
   const list = items.value.map((item) => ({
@@ -47,7 +56,9 @@ const cards = computed(() => {
     title: item.title || '（无标题）',
     poster: item.media?.poster_url,
     likes: item.stats?.likes || 0,
-    href: item.type === 'image' ? `/image/${item.slug}` : `/video/${item.slug}`,
+    href: item.type === 'video'
+      ? `/video/${item.slug}?author=${encodeURIComponent(nightId.value)}`
+      : `/image/${item.slug}`,
   }))
   const q = query.value.trim().toLowerCase()
   return q ? list.filter((card) => card.title.toLowerCase().includes(q)) : list
@@ -115,9 +126,9 @@ if (error.value || !profile.value) {
 // canonical 按请求头推导公开 origin（代理/CDN 后仍正确）。
 const site = useSiteOrigin()
 useSeoMeta({
-  title: () => `${profile.value?.display_name || '用户' + nightId.value} · 夜街`,
+  title: () => `${displayName.value} · 夜街`,
   description: () => `夜街号：${nightId.value} 的公开作品，共 ${profile.value?.content_count || 0} 条。`,
-  ogTitle: () => `${profile.value?.display_name || '用户' + nightId.value} · 夜街`,
+  ogTitle: () => `${displayName.value} · 夜街`,
   ogDescription: () => `夜街号：${nightId.value} 的公开作品`,
   ogImage: () => profile.value?.avatar_url || '',
   robots: 'index,follow',
@@ -129,7 +140,19 @@ useHead({
 
 <template>
   <main class="creator" data-surface="immersive">
-    <header class="hero" aria-label="创作者资料">
+    <header
+      class="hero" :class="{ 'hero--image': !!backgroundUrl }"
+      data-hero-bg="img-layer"
+      aria-label="创作者资料"
+    >
+      <!-- 背景图用 <img object-fit: cover> 而不是 CSS background：background-size/origin
+           在多层背景下对 padding 区域的处理各家不一（实测底部会露出一条页面底色），
+           <img> 的边界就是 hero 的边界，铺满不依赖这些属性。遮罩是它上面的一层横向渐变。 -->
+      <img
+        v-if="backgroundUrl" class="hero-bg" :src="backgroundUrl"
+        alt="" aria-hidden="true" draggable="false"
+      />
+      <div v-if="backgroundUrl" class="hero-shade" aria-hidden="true" />
       <div class="hero-top">
         <NuxtLink to="/" class="back" aria-label="回到首页">←</NuxtLink>
         <div class="hero-actions">
@@ -144,14 +167,15 @@ useHead({
 
       <div class="hero-body">
         <span class="avatar">
-          <img v-if="profile?.avatar_url" :src="profile.avatar_url" :alt="`${nightId} 的头像`" />
-          <span v-else>{{ nightId.slice(0, 1).toUpperCase() }}</span>
+          <!-- 没有头像时用昵称首字，与「我」页一致；此前用夜街号首字，000009 会显示成一个「0」。 -->
+          <img v-if="profile?.avatar_url" :src="profile.avatar_url" :alt="`${displayName} 的头像`" />
+          <span v-else>{{ displayName.slice(0, 1).toUpperCase() }}</span>
         </span>
 
         <div class="who">
           <div class="name">
             <strong>
-              {{ profile?.display_name || `用户${nightId}` }}
+              {{ displayName }}
               <CreatorBadge v-if="profile?.verified_creator" size="16" />
             </strong>
           </div>
@@ -228,6 +252,59 @@ useHead({
   position: absolute; inset: 0; pointer-events: none;
   background: linear-gradient(118deg, transparent 46%, rgba(255, 255, 255, 0.045) 58%, transparent 70%);
 }
+/* 有背景图时：图片铺满、居中偏上（人物多在画面上半），左侧叠一层黑色渐变保证可读。 */
+.hero--image { background-color: #12142d; }
+/* 背景图：绝对定位铺满 hero（含 padding 区域），object-fit 保证不变形。 */
+.hero-bg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center 38%;
+  z-index: 0;
+  pointer-events: none;
+  user-select: none;
+}
+/* 左侧黑色渐变遮罩：与图片同样 inset:0，覆盖到横幅的每一条边。 */
+.hero-shade {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: linear-gradient(
+    90deg,
+    rgba(0, 0, 0, 0.88) 0%,
+    rgba(0, 0, 0, 0.86) 18%,
+    rgba(0, 0, 0, 0.76) 34%,
+    rgba(0, 0, 0, 0.6) 52%,
+    rgba(0, 0, 0, 0.38) 70%,
+    rgba(0, 0, 0, 0.16) 84%,
+    rgba(0, 0, 0, 0) 96%
+  );
+}
+.hero-top, .hero-body { z-index: 2; }
+/* 有背景图时关掉默认的斜向高光；背景图与左侧渐变改由 .hero-bg / .hero-shade 两个
+   绝对定位元素承担（都 inset:0，边界就是 hero 的边界，含 padding 区域）。 */
+.hero--image::after { content: none; }
+.hero--image .hero-top,
+.hero--image .hero-body { text-shadow: 0 1px 3px rgba(0, 0, 0, 0.9), 0 0 14px rgba(0, 0, 0, 0.5); }
+.hero--image .back {
+  background: rgba(10, 10, 20, 0.42);
+  border-color: rgba(255, 255, 255, 0.3);
+}
+/* 小字原本是 60%–72% 白（渐变底上够用），压在浅色画面上会糊：
+   有背景图时提到接近纯白，靠阴影兜住亮部。 */
+/* 「已关注」是透明底白描边（渐变底上就靠描边区分），浅色背景上会消失：
+   有背景图时给个深色半透明底。 */
+.hero--image .follow.on {
+  background: rgba(10, 10, 20, 0.42);
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #fff;
+}
+.hero--image .counts > * { color: rgba(255, 255, 255, 0.95); }
+.hero--image .handle { color: rgba(255, 255, 255, 0.9); }
+.hero--image .bio { color: #fff; }
 .hero-top, .hero-body { position: relative; z-index: 1; max-width: 1560px; margin: 0 auto; }
 .hero-top { display: flex; align-items: center; gap: 12px; margin-bottom: 26px; }
 /* 与搜索 / 消息 / 个人库等页面同一套圆形边框返回钮，不再用纯文字链接。 */

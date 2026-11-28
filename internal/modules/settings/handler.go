@@ -19,6 +19,7 @@ import (
 	"github.com/yejie/voidxotv/internal/platform/captcha"
 	"github.com/yejie/voidxotv/internal/platform/httpserver"
 	"github.com/yejie/voidxotv/internal/platform/httpx"
+	"github.com/yejie/voidxotv/internal/platform/imageproc"
 	"github.com/yejie/voidxotv/internal/platform/objectstore"
 	"github.com/yejie/voidxotv/internal/platform/ratelimit"
 )
@@ -26,9 +27,16 @@ import (
 // 头像限制 2 MiB：这是列表密度最高的图片，原图过大没有意义。
 const maxAvatarBytes = 2 << 20
 
+// 背景图上限 4 MiB：hero 是横向大图，给得比头像宽一点，但仍在转码后压到 1920 内。
+const maxBackgroundBytes = 4 << 20
+
+// backgroundPresets 是预设背景的张数，对应前端 /backgrounds/bj-1..5.webp。
+const backgroundPresets = 5
+
 var (
-	ErrBadAvatar   = errors.New("头像仅支持 PNG / JPEG / WebP，且不超过 2 MiB")
-	ErrStorageDown = errors.New("对象存储暂不可用，请稍后再试")
+	ErrBadBackground = errors.New("背景仅支持 PNG / JPEG / WebP，且不超过 4 MiB")
+	ErrBadAvatar     = errors.New("头像仅支持 PNG / JPEG / WebP，且不超过 2 MiB")
+	ErrStorageDown   = errors.New("对象存储暂不可用，请稍后再试")
 )
 
 type Handler struct {
@@ -78,6 +86,11 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 		h.auth.RequireAuth(h.auth.RequireCSRF(http.HandlerFunc(h.randomAvatar))))
 	mux.Handle("DELETE /api/v1/me/avatar",
 		h.auth.RequireAuth(h.auth.RequireCSRF(http.HandlerFunc(h.deleteAvatar))))
+	// 个人主页背景：上传自定义图 / 清除自定义（回落到预设）。
+	mux.Handle("POST /api/v1/me/background",
+		h.auth.RequireAuth(h.auth.RequireCSRF(http.HandlerFunc(h.uploadBackground))))
+	mux.Handle("DELETE /api/v1/me/background",
+		h.auth.RequireAuth(h.auth.RequireCSRF(http.HandlerFunc(h.deleteBackground))))
 }
 
 func (h *Handler) getSettings(w http.ResponseWriter, r *http.Request) {
@@ -117,6 +130,7 @@ func (h *Handler) getProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	profile.AvatarURL = h.avatarURL(r.Context(), profile.AvatarKey)
+	profile.BackgroundURL = h.backgroundURL(r.Context(), profile.BackgroundKey)
 	httpserver.JSON(w, http.StatusOK, profile)
 }
 
@@ -129,6 +143,8 @@ func (h *Handler) patchProfile(w http.ResponseWriter, r *http.Request) {
 	var request struct {
 		DisplayName *string `json:"display_name"`
 		Bio         *string `json:"bio"`
+		// BackgroundPreset：1–5 选预设，0 回到默认渐变。传了它就不再需要昵称/简介。
+		BackgroundPreset *int `json:"background_preset"`
 	}
 	if err := httpserver.DecodeJSON(r, &request); err != nil {
 		h.fail(w, r, err)
@@ -150,7 +166,12 @@ func (h *Handler) patchProfile(w http.ResponseWriter, r *http.Request) {
 		}
 		request.Bio = &value
 	}
-	if request.DisplayName == nil && request.Bio == nil {
+	if request.BackgroundPreset != nil &&
+		(*request.BackgroundPreset < 0 || *request.BackgroundPreset > backgroundPresets) {
+		h.fail(w, r, fmt.Errorf("%w：背景预设超出范围", ErrInvalidInput))
+		return
+	}
+	if request.DisplayName == nil && request.Bio == nil && request.BackgroundPreset == nil {
 		h.fail(w, r, fmt.Errorf("%w：没有需要更新的字段", ErrInvalidInput))
 		return
 	}
@@ -165,14 +186,28 @@ func (h *Handler) patchProfile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	principal, _ := auth.PrincipalFromContext(r.Context())
-	profile, err := h.repo.UpdateProfile(r.Context(), principal.UserID, request.DisplayName, request.Bio)
-	if err == nil {
-		profile.AvatarURL = h.avatarURL(r.Context(), profile.AvatarKey)
+	ctx := r.Context()
+	var profile Profile
+	var err error
+	if request.DisplayName == nil && request.Bio == nil {
+		// 只改背景：这一步会把自定义图清掉（选预设即代表不用自定义）。
+		profile, err = h.repo.SetBackgroundPreset(ctx, principal.UserID, *request.BackgroundPreset)
+	} else {
+		profile, err = h.repo.UpdateProfile(ctx, principal.UserID, request.DisplayName, request.Bio)
+		if err == nil && request.BackgroundPreset != nil {
+			var next Profile
+			next, err = h.repo.SetBackgroundPreset(ctx, principal.UserID, *request.BackgroundPreset)
+			if err == nil {
+				profile = next
+			}
+		}
 	}
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
+	profile.AvatarURL = h.avatarURL(ctx, profile.AvatarKey)
+	profile.BackgroundURL = h.backgroundURL(ctx, profile.BackgroundKey)
 	httpserver.JSON(w, http.StatusOK, profile)
 }
 
@@ -304,6 +339,17 @@ func avatarFormat(contentType string) (ext, mime string, ok bool) {
 	return "", "", false
 }
 
+func (h *Handler) backgroundURL(ctx context.Context, key string) string {
+	if key == "" || h.store == nil {
+		return ""
+	}
+	url, err := h.store.MediaURL(ctx, key)
+	if err != nil {
+		return ""
+	}
+	return url
+}
+
 func (h *Handler) avatarURL(ctx context.Context, key string) string {
 	if key == "" || h.store == nil {
 		return ""
@@ -401,6 +447,85 @@ func (h *Handler) deleteAvatar(w http.ResponseWriter, r *http.Request) {
 		_ = h.store.Remove(ctx, old)
 	}
 	httpserver.JSON(w, http.StatusOK, map[string]any{"avatar_url": ""})
+}
+
+// POST /api/v1/me/background —— multipart/form-data，字段名 image。
+// 转成长边 ≤1920 的 WebP，只存这一份（和头像同口径：不留原图）。
+func (h *Handler) uploadBackground(w http.ResponseWriter, r *http.Request) {
+	if principal, ok := auth.PrincipalFromContext(r.Context()); ok {
+		if !h.rate.Guard(w, r, "background", "背景上传", principal.UserID, 10, 10*time.Minute) {
+			return
+		}
+	}
+	if h.store == nil {
+		h.fail(w, r, ErrStorageDown)
+		return
+	}
+	principal, _ := auth.PrincipalFromContext(r.Context())
+	r.Body = http.MaxBytesReader(w, r.Body, maxBackgroundBytes+(1<<20))
+	if err := r.ParseMultipartForm(maxBackgroundBytes); err != nil {
+		h.fail(w, r, ErrBadBackground)
+		return
+	}
+	file, _, err := r.FormFile("image")
+	if err != nil {
+		h.fail(w, r, ErrBadBackground)
+		return
+	}
+	defer file.Close()
+	data, err := io.ReadAll(io.LimitReader(file, maxBackgroundBytes+1))
+	if err != nil || len(data) == 0 || len(data) > maxBackgroundBytes {
+		h.fail(w, r, ErrBadBackground)
+		return
+	}
+	if _, _, ok := avatarFormat(http.DetectContentType(data)); !ok {
+		h.fail(w, r, ErrBadBackground)
+		return
+	}
+	out, ok := imageproc.MakeBackground(data)
+	if !ok {
+		h.fail(w, r, ErrBadBackground)
+		return
+	}
+	ctx := r.Context()
+	key := fmt.Sprintf("backgrounds/%d/%d.webp", principal.UserID, time.Now().UnixNano())
+	if err := h.store.PutBytes(ctx, key, out, "image/webp", "public, max-age=31536000, immutable"); err != nil {
+		h.log.Warn("settings: put background", "error", err)
+		h.fail(w, r, ErrStorageDown)
+		return
+	}
+	old, err := h.repo.BackgroundKey(ctx, principal.UserID)
+	if err == nil {
+		err = h.repo.SetBackgroundKey(ctx, principal.UserID, key)
+	}
+	if err != nil {
+		_ = h.store.Remove(ctx, key)
+		h.fail(w, r, err)
+		return
+	}
+	if old != "" {
+		_ = h.store.Remove(ctx, old)
+	}
+	httpserver.JSON(w, http.StatusOK, map[string]any{"background_url": h.backgroundURL(ctx, key)})
+}
+
+// DELETE /api/v1/me/background —— 清掉自定义图，主页回落到预设背景。
+func (h *Handler) deleteBackground(w http.ResponseWriter, r *http.Request) {
+	principal, _ := auth.PrincipalFromContext(r.Context())
+	ctx := r.Context()
+	old, err := h.repo.BackgroundKey(ctx, principal.UserID)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	if err := h.repo.SetBackgroundKey(ctx, principal.UserID, ""); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	if old != "" && h.store != nil {
+		_ = h.store.Remove(ctx, old)
+	}
+	httpserver.JSON(w, http.StatusOK, map[string]any{"background_url": ""})
 }
 
 func (h *Handler) fail(w http.ResponseWriter, r *http.Request, err error) {

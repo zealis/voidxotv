@@ -4,20 +4,24 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/url"
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/yejie/voidxotv/internal/modules/spam"
 )
 
 // Service enforces the publishing and visibility rules from 开发技术规范 §3.2 / §6.1.
 type Service struct {
-	repo *Repository
-	now  func() time.Time
+	repo      *Repository
+	now       func() time.Time
+	checkSpam func(context.Context, ...spam.Field) error
 }
 
 func NewService(repo *Repository) *Service {
-	return &Service{repo: repo, now: time.Now}
+	return &Service{repo: repo, now: time.Now, checkSpam: spam.CheckStrict}
 }
 
 func (s *Service) CreateDraft(ctx context.Context, authorID int64, input CreateDraftInput) (Content, error) {
@@ -27,7 +31,43 @@ func (s *Service) CreateDraft(ctx context.Context, authorID int64, input CreateD
 	if err := normalizeExternalDirect(&input); err != nil {
 		return Content{}, err
 	}
+	label, err := s.normalizeLabelSlug(ctx, input.LabelSlug)
+	if err != nil {
+		return Content{}, err
+	}
+	input.LabelSlug = label
 	return s.repo.Create(ctx, authorID, input)
+}
+
+func (s *Service) LabelDefinitions(ctx context.Context) ([]ContentLabel, error) {
+	return s.repo.LabelDefinitions(ctx)
+}
+
+func (s *Service) LabelsFor(ctx context.Context, contentIDs []int64) (map[int64][]ContentLabel, error) {
+	return s.repo.LabelsFor(ctx, contentIDs)
+}
+
+func (s *Service) normalizeLabelSlug(ctx context.Context, input *string) (*string, error) {
+	if input == nil {
+		return nil, nil
+	}
+	slug := strings.TrimSpace(*input)
+	if slug == "" {
+		empty := ""
+		return &empty, nil
+	}
+	definitions, err := s.repo.LabelDefinitions(ctx)
+	if err != nil {
+		return nil, err
+	}
+	allowed := make(map[string]bool, len(definitions))
+	for _, definition := range definitions {
+		allowed[definition.Slug] = true
+	}
+	if !labelSlugPattern.MatchString(slug) || !allowed[slug] {
+		return nil, fmt.Errorf("%w: invalid content label %q", ErrInvalidInput, *input)
+	}
+	return &slug, nil
 }
 
 // normalizeExternalDirect 校验去中心化直链：origin=external_direct（视频不落存储、
@@ -72,6 +112,11 @@ func (s *Service) UpdateDraft(ctx context.Context, contentID, authorID int64, in
 	if !validVisibility(input.Visibility) {
 		return Content{}, ErrVisibility
 	}
+	label, err := s.normalizeLabelSlug(ctx, input.LabelSlug)
+	if err != nil {
+		return Content{}, err
+	}
+	input.LabelSlug = label
 	return s.repo.UpdateDraft(ctx, contentID, authorID, input)
 }
 
@@ -88,6 +133,11 @@ func (s *Service) Publish(ctx context.Context, contentID, authorID int64, input 
 			return Content{}, ErrScheduleSoon
 		}
 	}
+	label, err := s.normalizeLabelSlug(ctx, input.LabelSlug)
+	if err != nil {
+		return Content{}, err
+	}
+	input.LabelSlug = label
 	// §3.2 沉浸流准入：图集必须是 2–18 张 ready 图片，定时发布同样适用。
 	kind, count, err := s.repo.GalleryStats(ctx, contentID, authorID)
 	if err != nil {

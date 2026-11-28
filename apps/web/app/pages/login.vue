@@ -22,7 +22,6 @@ const passkeyBusy = ref(false)
 // 站点还没有任何前台通行密钥时不显示入口，避免点下去只得到「验证失败」。
 const passkeyAvailable = ref(false)
 const passkey = usePasskey()
-const captcha = useCaptcha()
 
 function readRemembered() {
   if (!import.meta.client) return null
@@ -57,7 +56,7 @@ async function loginWithPasskey() {
   errorText.value = ''
   passkeyBusy.value = true
   try {
-    await captcha.submit((payload) => passkey.login(payload))
+    await submitWithHumanCheck((payload) => passkey.login(payload))
     // 两步验证页也能直接走这条路：通行密钥本身就是第二因子，
     // 动态码输不出来时（换了手机 / 时间不准 / 验证器删了）不至于被锁在门外。
     totpChallenge.value = ''
@@ -73,8 +72,7 @@ async function loginWithPasskey() {
 
 onMounted(async () => {
   remembered.value = readRemembered()
-  // 配置要先拿到：submit 只有在服务端说「需要验证」时才会弹窗。
-  void captcha.load()
+  // 不必提前探开关：提交后服务端说「需要验证」时，提交流程自己会去读配置。
   // 无论有没有记住账号都要查：两步验证页也要能给出「改用通行密钥登录」，
   // 那种场景下 remembered 往往是空的（换设备 / 清过缓存）。
   if (passkey.supported) passkeyAvailable.value = await passkey.available()
@@ -105,7 +103,7 @@ async function verifyTOTP() {
   busy.value = true
   try {
     // 开了两步验证的账号只在这一步要人机验证：密码那一步不弹，一个流程只出现一次。
-    await captcha.submit((payload) => api('/api/v1/auth/totp/verify', {
+    await submitWithHumanCheck((payload) => api('/api/v1/auth/totp/verify', {
       method: 'POST', csrf: false,
       body: {
         challenge: totpChallenge.value,
@@ -139,13 +137,13 @@ async function submit() {
   busy.value = true
   try {
     if (mode.value === 'register') {
-      await captcha.submit((payload) => api('/api/v1/auth/register', {
+      await submitWithHumanCheck((payload) => api('/api/v1/auth/register', {
         method: 'POST',
         body: { email: account, password: password.value, captcha: payload },
       }))
     }
     clearCsrf()
-    const loginResult = await captcha.submit((payload) =>
+    const loginResult = await submitWithHumanCheck((payload) =>
       api<{ totp_required?: boolean; challenge?: string }>('/api/v1/auth/login', {
         method: 'POST',
         body: { email: account, password: password.value, device_id: 'web-publish', captcha: payload },

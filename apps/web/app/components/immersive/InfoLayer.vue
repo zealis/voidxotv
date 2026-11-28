@@ -1,11 +1,14 @@
 <script setup lang="ts">
-// 底部信息层（UI 规范 §6.3）：作者、文案（默认两行）、话题、音乐条胶囊。
+// 底部信息层（UI 规范 §6.3）：作者、文案（默认两行）、话题、自主声明、音乐条胶囊。
 // 文案不放在玻璃面板上，可读性由画面底部渐变遮罩保证。
+import type { ContentLabel } from '~/composables/useFeed'
+
 const props = defineProps<{
   /** 作者显示名：默认昵称「用户 + 夜街号」，后台可改。 */
   author: string
   caption: string
   tags: string[]
+  declarations?: ContentLabel[]
   expanded: boolean
   poi?: { name: string; address?: string } | null
   /** 图片没有弹幕，「弹」入口只在视频里出现。 */
@@ -42,14 +45,17 @@ const timeLabel = computed(() => publishedLabel(props.publishedAt))
         <time class="time" :datetime="props.publishedAt">{{ timeLabel }}</time>
       </template>
     </div>
-    <p class="caption" :class="{ expanded: props.expanded }">{{ props.caption || '暂无文案' }}</p>
+    <!-- 位置（§8 发布设置）：跟在描述文字后面，用 · 隔开，不再单独占一行、也不带图标。 -->
+    <p class="caption" :class="{ expanded: props.expanded }">{{ props.caption || '暂无文案'
+      }}<span v-if="props.poi?.name" class="poi">· {{ props.poi.name }}</span></p>
     <button v-if="props.caption.length > 42" type="button" class="expand" @click="emit('toggle-expand')">
       {{ props.expanded ? '收起' : '展开' }}
     </button>
-    <!-- 位置（§8 发布设置）：发布时添加了 POI 的作品在信息层展示。 -->
-    <p v-if="props.poi?.name" class="poi">📍 {{ props.poi.name }}</p>
     <div v-if="props.tags.length" class="tags">
       <span v-for="tag in props.tags" :key="tag">{{ tag }}</span>
+    </div>
+    <div v-if="props.declarations?.length" class="declarations" aria-label="自主声明">
+      <span v-for="declaration in props.declarations?.slice(0, 1)" :key="declaration.slug">{{ declaration.name }}</span>
     </div>
   </section>
 </template>
@@ -143,10 +149,18 @@ const timeLabel = computed(() => publishedLabel(props.publishedAt))
   pointer-events: auto;
 }
 .tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; font-size: 13px; color: #d8b7ff; }
-.poi {
-  margin: 4px 0 0;
-  font-size: 12px;
-  color: var(--vp-im-text-primary);
-  text-shadow: 0 1px 3px rgba(10, 10, 31, 0.5);
+/* 自主声明不做胶囊框：与位置、文案同属一层文字信息，加框会显得像按钮，
+   也会和下方的话题标签抢视觉。
+   文字用次级灰：它是补充说明，不该和文案抢亮度（文案是主色）。 */
+.declarations { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.declarations span {
+  max-width: 100%;
+  color: var(--vp-im-text-secondary); font-size: 12px; line-height: 1.5;
+  white-space: normal; overflow-wrap: anywhere; text-shadow: 0 1px 3px rgba(10, 10, 31, .5);
 }
+/* 位置是描述的一部分：行内跟随，不单独成行；城市名不拆行，长描述换行时
+   它整体落到下一行也不会被拆成两半。
+   margin-left 补「·」前的间隔 —— 模板里 mustache 紧接 <span> 时不会留空格，
+   靠文本空格会随压缩丢失。 */
+.poi { margin-left: 5px; white-space: nowrap; }
 </style>

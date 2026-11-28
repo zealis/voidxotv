@@ -6,6 +6,8 @@ package feed
 import (
 	"errors"
 	"time"
+
+	"github.com/yejie/voidxotv/internal/modules/content"
 )
 
 // ErrNoPlayableSource marks published content whose media never produced a
@@ -63,6 +65,8 @@ type Item struct {
 	Images      []string   `json:"images,omitempty"`
 	// Tags 仅搜索结果与分类列表填充，用于结果卡的语义标签。
 	Tags []string `json:"tags,omitempty"`
+	// Declarations 仅详情下发，是与普通标签分离的固定作者声明。
+	Declarations []content.ContentLabel `json:"declarations,omitempty"`
 	// POI 仅详情下发（full=true），列表条目不查以省一次 join。
 	POI *POI `json:"poi,omitempty"`
 	// Liked / Favorited 是当前登录查看者自己的点赞 / 收藏标记（§6.2 操作栏回显）。

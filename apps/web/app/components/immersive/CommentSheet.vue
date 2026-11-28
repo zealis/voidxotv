@@ -407,7 +407,7 @@ function onDocPointerDown(event: PointerEvent) {
 onMounted(() => document.addEventListener('pointerdown', onDocPointerDown))
 onBeforeUnmount(() => document.removeEventListener('pointerdown', onDocPointerDown))
 
-type TokenKind = 'text' | 'mention' | 'emoji' | 'gif'
+type TokenKind = 'text' | 'mention' | 'gif'
 
 interface Token {
   text: string
@@ -419,10 +419,8 @@ function gifMarker(url: string): string {
 }
 
 function pushText(result: Token[], text: string) {
-  // 普通片段再按表情切开：表情单独渲染成图片（public/emoji3d 下的 PNG），文字保持可选择。
-  for (const piece of splitEmoji(text)) {
-    result.push({ text: piece.value, kind: piece.type === 'emoji' ? 'emoji' : 'text' })
-  }
+  // 表情不再拆成图片：正文原样交给系统表情字体渲染，复制、搜索、SR 都能读到原字符。
+  if (text) result.push({ text, kind: 'text' })
 }
 
 function tokens(body: string): Token[] {
@@ -488,10 +486,6 @@ function isMine(item: { user_id: number; id: number }): boolean {
                   :src="tk.text" alt="GIF" loading="lazy"
                 >
                 <span v-else-if="tk.kind === 'mention'" class="mention">{{ tk.text }}</span>
-                <img
-                  v-else-if="tk.kind === 'emoji' && emojiSrc(tk.text)" class="emoji"
-                  :src="emojiSrc(tk.text)!" :alt="tk.text"
-                />
                 <template v-else>{{ tk.text }}</template>
               </template>
             </p>
@@ -553,10 +547,6 @@ function isMine(item: { user_id: number; id: number }): boolean {
                           :src="tk.text" alt="GIF" loading="lazy"
                         >
                         <span v-else-if="tk.kind === 'mention'" class="mention">{{ tk.text }}</span>
-                        <img
-                          v-else-if="tk.kind === 'emoji' && emojiSrc(tk.text)" class="emoji"
-                          :src="emojiSrc(tk.text)!" :alt="tk.text"
-                        />
                         <template v-else>{{ tk.text }}</template>
                       </template>
                     </p>
@@ -931,12 +921,5 @@ function isMine(item: { user_id: number; id: number }): boolean {
   cursor: pointer;
 }
 /* 评论里的表情图：略高于正文、基线对齐，不撑高行高（3D 图比线性图标需要更大尺寸）。 */
-.comment .emoji,
-.comment .body .emoji {
-  width: 20px;
-  height: 20px;
-  margin: 0 1px;
-  vertical-align: -5px;
-  display: inline-block;
-}
+
 </style>

@@ -24,6 +24,17 @@ useHead(() => ({
     }),
   }],
 }))
+// 人机验证按需加载：服务商是可以随时开关的运行时配置，所以代码不能靠构建期裁剪，
+// 但也没必要让每个人下载它 —— 只有服务端回 `captcha_required`、弹窗真要打开时，
+// 才把这块组件（四家服务商的挂载逻辑）作为一个独立 chunk 拉下来。
+const CaptchaDialog = defineAsyncComponent(() => import('~/components/base/CaptchaDialog.vue'))
+// 只读弹窗开关，不引 useCaptcha：那个 composable 带配置请求与提交流程，
+// 引进来会让关闭人机验证的站点也下载一份验证相关代码。
+// 与 useCaptcha 用同一个 useState key（同 key 即同一份状态），所以这里只声明不引入。
+const captchaDialog = useState('captcha-dialog', () => ({
+  open: false, provider: 'off', siteKey: '', nonce: 0,
+}))
+const captchaOpen = computed(() => captchaDialog.value.open)
 </script>
 
 <template>
@@ -32,8 +43,8 @@ useHead(() => ({
   <VpAuthDialog />
   <!-- 删除作品 / 评论 / 图片 / 头像前的身份确认。 -->
   <StepUpDialog />
-  <!-- 人机验证：点击登录 / 注册 / 发验证码后才弹，不占表单位置。 -->
-  <CaptchaDialog />
+  <!-- 人机验证：点击登录 / 注册 / 发验证码后才弹，不占表单位置；未启用时不会加载。 -->
+  <CaptchaDialog v-if="captchaOpen" />
 </template>
 
 <style>

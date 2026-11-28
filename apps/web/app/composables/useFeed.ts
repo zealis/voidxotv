@@ -30,6 +30,12 @@ export interface FeedStats {
   shares: number
 }
 
+export interface ContentLabel {
+  slug: string
+  name: string
+  position: number
+}
+
 export interface FeedItem {
   id: number
   slug: string
@@ -46,6 +52,8 @@ export interface FeedItem {
   images: string[]
   // 仅搜索结果与分类列表下发，用于结果卡的语义标签。
   tags?: string[]
+  // 固定自主声明；仅作品详情下发。
+  declarations?: ContentLabel[]
   // 发布时添加的位置（§8）；仅详情下发。
   poi?: { name: string; address?: string }
   // 当前登录查看者自己的点赞 / 收藏标记（§6.2）：匿名响应省略，缺省视为未点亮。
@@ -58,6 +66,42 @@ export interface FeedResponse {
   // 不透明游标：规则排序为 "score:id"，按时间排序为整数 id，末页为 null。
   next_cursor: number | string | null
   count: number
+}
+
+export type ContentLabelHydration = 'idle' | 'loading' | 'ready' | 'error'
+
+export function canWriteContentLabels(draftID: number | null, hydration: ContentLabelHydration): boolean {
+  return draftID === null || hydration === 'ready'
+}
+
+export function contentLabelName(options: ContentLabel[], slug: string): string {
+  if (!slug) return ''
+  return options.find((item) => item.slug === slug)?.name || ''
+}
+
+export function contentLabelPatch(
+  draftID: number | null,
+  hydration: ContentLabelHydration,
+  slug: string,
+): { label_slug?: string } {
+  return canWriteContentLabels(draftID, hydration) ? { label_slug: slug } : {}
+}
+
+export function mergeDetailTags(dbTags: string[], description: string): string[] {
+  const candidates = [
+    ...dbTags.map((tag) => `#${tag.trim().replace(/^#+/, '')}`),
+    ...(description.match(/#[^\s#]+/g) || []),
+  ]
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const candidate of candidates) {
+    if (!candidate || candidate === '#') continue
+    if (seen.has(candidate)) continue
+    seen.add(candidate)
+    result.push(candidate)
+    if (result.length === 8) break
+  }
+  return result
 }
 
 export function useFeed() {
@@ -95,9 +139,11 @@ export function useFeed() {
     return api<FeedItem>(`/api/v1/feed/${encodeURIComponent(slug)}`)
   }
 
-  // 演示素材回退：正式头像走 users.avatar_key → 对象存储。
+  // 头像：只认用户自己上传 / 注册时生成的那一张。没有就返回空串，
+  // 由 ActionRail 等组件回退到「昵称首字」占位——不再借用 /demo 演示照片，
+  // 否则同一个用户会在视频页显示陌生人脸、在个人主页显示首字。
   function avatar(item: FeedItem): string {
-    return item.author.avatar_url || `/demo/c${(item.author.id % 12) + 1}.jpeg`
+    return item.author.avatar_url || ''
   }
 
   function tags(text: string): string[] {

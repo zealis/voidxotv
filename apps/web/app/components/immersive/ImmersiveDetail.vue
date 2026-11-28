@@ -3,7 +3,7 @@
 // SSR 通过 Nitro 内部同源代理取详情，刷新与分享都能定位到同一条目。
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError, errorMessage } from '~/composables/useApi'
-import type { FeedItem } from '~/composables/useFeed'
+import { mergeDetailTags, type FeedItem } from '~/composables/useFeed'
 
 interface SEOPage {
   id: number
@@ -30,6 +30,50 @@ const { data, error } = await useAsyncData(`feed-detail-${props.slug}`, () =>
   $fetch<{ data: FeedItem }>(`/api/v1/feed/${encodeURIComponent(props.slug)}`))
 
 const item = computed<FeedItem | null>(() => data.value?.data || null)
+const detailTags = computed(() => mergeDetailTags(item.value?.tags || [], item.value?.description || ''))
+
+// 作者连播：从个人主页（/creator/<夜街号> 或「我」页）点进视频时带 ?author=<夜街号>，
+// 详情页改为在该作者的作品之间上下滑动，不再只看当前这一条。
+// 列表复用公开的创作者接口（与个人主页网格同一份数据），只取视频。
+const route = useRoute()
+const authorHandle = computed(() => {
+  const raw = route.query.author
+  return typeof raw === 'string' ? raw.trim() : ''
+})
+// 夜街号补零到 6 位后比较：/creator/34 与 /creator/000034 是同一个人。
+function sameHandle(left: string, right: string): boolean {
+  const pad = (value: string) => (/^\d+$/.test(value) ? value.padStart(6, '0') : value)
+  return pad(left) === pad(right)
+}
+const { data: authorFeed } = await useAsyncData(
+  () => `creator-swipe-${authorHandle.value}-${props.slug}`,
+  async () => {
+    // 只有视频详情才需要作者列表：图集详情不请求，少一次无用的 SSR 调用。
+    if (!authorHandle.value || props.expectedType !== 'video') return null
+    try {
+      const res = await $fetch<{ data: { profile: { handle: string }; items: FeedItem[] } }>(
+        `/api/v1/creators/${encodeURIComponent(authorHandle.value)}`)
+      return res.data
+    } catch {
+      // 作者不存在或接口暂不可用：退回单条详情，不影响当前作品播放。
+      return null
+    }
+  },
+  { watch: [authorHandle] },
+)
+const scopedItems = computed<FeedItem[]>(() => {
+  const current = item.value
+  if (!current || current.type !== 'video' || !authorHandle.value) return []
+  // 参数与作品作者不一致（手改链接 / 旧链接）时不进连播，避免滑到别人的作品。
+  if (!sameHandle(current.author.handle, authorHandle.value)) return []
+  const videos = (authorFeed.value?.items || []).filter((entry) => entry.type === 'video')
+  // 当前作品可能不在公开列表里（自己的草稿 / 私密 / 未审核）：补到第一条，照样能播。
+  if (videos.some((entry) => entry.slug === current.slug)) return videos
+  return [current, ...videos]
+})
+const scopedStart = computed(() =>
+  Math.max(0, scopedItems.value.findIndex((entry) => entry.slug === item.value?.slug)))
+const scoped = computed(() => scopedItems.value.length > 0)
 
 
 const deepLink = computed(() => item.value
@@ -98,7 +142,7 @@ useHead(() => ({
   script: [{ type: 'application/ld+json', innerHTML: JSON.stringify(jsonLd.value) }],
 }))
 
-const { avatar, tags, caption, formatCount } = useFeed()
+const { avatar, caption, formatCount } = useFeed()
 const { state, applyServer, toggleLike, toggleFavorite, toggleFollow } = useInteractions()
 const { open: openAuthDialog } = useAuthDialog()
 const { api } = useApi()
@@ -113,6 +157,8 @@ async function reloadDetail() {
   try {
     const fresh = await $fetch<{ data: FeedItem }>(`/api/v1/feed/${encodeURIComponent(props.slug)}`)
     if (fresh?.data?.media) item.value.media = fresh.data.media
+    item.value.tags = fresh.data.tags
+    item.value.declarations = fresh.data.declarations
     await player.load(item.value)
   } catch { /* 保留失败态，重试按钮仍可再点 */ }
 }
@@ -175,7 +221,8 @@ watch(() => player.state.ready, async (ready) => {
 
 async function loadWatchlist() {
   watchlisted.value = false
-  if (!item.value) return
+  // 作者连播由 AuthorSwipeFeed 按当前条目取状态，这里不重复请求。
+  if (scoped.value || !item.value) return
   try {
     const data = await api<{ saved: boolean }>(`/api/v1/contents/${item.value.id}/watchlist`)
     watchlisted.value = data.saved
@@ -249,6 +296,8 @@ async function onFavorite(entry: FeedItem) {
 }
 
 function onKeydown(event: KeyboardEvent) {
+  // 作者连播模式下由 AuthorSwipeFeed 处理键盘，页面这层不重复接管。
+  if (scoped.value) return
   const target = event.target as HTMLElement | null
   if (target?.matches('input, textarea, [contenteditable="true"]') || sheetOpen.value) return
   // 与首页共用同一份键盘处理：左右 ±5 秒定位；详情页只有一条视频，
@@ -261,10 +310,17 @@ function onKeydown(event: KeyboardEvent) {
 }
 
 onMounted(async () => {
-  void loadReactions()
-  if (item.value && item.value.type === 'video') {
-    player.attach(slot.value?.querySelector<HTMLElement>('.media-slot') || null)
-    await player.load(item.value)
+  // 作者连播由 AuthorSwipeFeed 自己挂载播放器，这里不能再 attach 一次，
+  // 否则同一条内容会被两个播放器实例争抢 .media-slot。
+  if (!scoped.value) {
+    void loadReactions()
+    // 详情是 SSR 直出的，item 在 setup 阶段就已就位，watch(item.id) 不会再触发一次，
+    // 所以晚点再看的状态必须在这里主动取（否则 ⋯ 菜单永远显示「晚点再看」）。
+    void loadWatchlist()
+    if (item.value && item.value.type === 'video') {
+      player.attach(slot.value?.querySelector<HTMLElement>('.media-slot') || null)
+      await player.load(item.value)
+    }
   }
   window.addEventListener('keydown', onKeydown)
 })
@@ -277,9 +333,16 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="detail-root" data-surface="immersive">
-    <ChromeBars :show-nav="true" :collapsed="chromeCollapsed" />
+    <!-- 非首页沉浸页：左上是「返回上一页」，频道页签在详情页没有意义，一并撤掉。 -->
+    <ChromeBars
+      v-if="!scoped" :show-nav="true" :collapsed="chromeCollapsed"
+      :back="true" :show-channels="false"
+    />
 
-    <div v-if="error || !item" class="state">
+    <!-- 作者连播：从个人主页点进来的视频，上下滑动只在当前作者的作品之间切换。 -->
+    <AuthorSwipeFeed v-if="scoped" :items="scopedItems" :start-index="scopedStart" />
+
+    <div v-else-if="error || !item" class="state">
       <h1>这条作品暂时看不到</h1>
       <p>可能尚未审核通过、已被设为私密，或链接有误。</p>
       <NuxtLink to="/" class="action">返回沉浸流</NuxtLink>
@@ -299,8 +362,8 @@ onBeforeUnmount(() => {
             :liked="state(item.slug).liked" :favorited="state(item.slug).favorited"
             :following="state(item.slug).following"
             :counts="item.stats" :label="formatCount" :player="player.state"
-            :caption="caption(item.description)" :tags="tags(item.description)"
-            :expanded="expanded" :nav-hidden="chromeCollapsed" :watchlisted="watchlisted"
+            :caption="caption(item.description)" :tags="detailTags"
+            :declarations="item.declarations || []" :expanded="expanded" :nav-hidden="chromeCollapsed" :watchlisted="watchlisted"
             @toggle="player.toggle()" @like="onLike(item)"
             @toggle-chrome="toggleImageChrome"
             @comment="sheetOpen = true" @favorite="onFavorite(item)"
@@ -339,13 +402,8 @@ onBeforeUnmount(() => {
         :dead-video="item.origin === 'external_direct'"
         @close="reportOpen = false" @reported="notify('举报已提交，处置结果会发到消息')"
       />
-      <button
-        v-if="item && item.type === 'video'" type="button"
-        class="watchlist vp-glass vp-glass-compact"
-        :aria-pressed="watchlisted"
-        @click="toggleWatchlist"
-      >{{ watchlisted ? '已在晚点再看' : '晚点再看' }}</button>
-
+      <!-- 晚点再看只留右侧「⋯」菜单一个入口：详情页右上角与顶栏「搜索」共用同一块位置，
+           视频播放时顶栏收起、这颗胶囊会孤零零挂在角落，从个人主页等页面点进来像残留控件。 -->
       <div v-if="toast" class="toast vp-glass vp-glass-compact" role="status">{{ toast }}</div>
     </template>
   </div>
@@ -388,27 +446,6 @@ onBeforeUnmount(() => {
   color: var(--vp-im-on-accent);
   font-size: 13px;
   text-decoration: none;
-}
-.watchlist {
-  position: absolute;
-  top: calc(20px + env(safe-area-inset-top));
-  right: 20px;
-  padding: 7px 14px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  color: var(--vp-im-text-primary);
-  font-size: 12px;
-  cursor: pointer;
-}
-.watchlist[aria-pressed="true"] {
-  border-color: var(--vp-im-accent);
-  color: var(--vp-im-accent);
-}
-/* 窄屏顶栏右侧已经排了搜索与静音开关，这颗胶囊会直接压在它们上面
-   （实测 390px 下胶囊 x292–370 与搜索 x330–374 重叠）。
-   晚点再看在右侧「⋯」菜单里本来就有入口，手机上收起来即可。 */
-@media (max-width: 780px) {
-  .watchlist { display: none; }
 }
 .toast {
   position: fixed;

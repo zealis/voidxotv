@@ -39,6 +39,622 @@
 
 <!-- 下次改动写在这里；发布时由 bump-version.mjs 提升为正式版本条目。 -->
 
+## [0.49.7] - 2026-11-28
+
+### 修复
+
+- **个人主页背景图底部露出一条页面底色（横幅与下方导航之间像有一条缝）**
+  （`pages/creator/[handle].vue`、`pages/me/index.vue`、`utils/profileBackground.ts`）：
+  - 现象：横幅（hero）最下面约 20px 没有背景图，露出深色的页面底色，看起来像遮罩没盖到底。
+  - 根因：背景是 CSS 多层 `background`（渐变 + 图片），`background-size` / `background-origin`
+    在多层背景下的绘制区域只覆盖 content box 附近，padding-bottom（22px）那一截不画图；
+    即使把 size 写成 `100% 100%, cover` 也受同一个 origin 约束，底部因此始终差一截。
+  - 改法：背景换成真实元素 `<img class="hero-bg">` —— `position:absolute; inset:0;
+    width/height:100%; object-fit:cover; object-position:center 38%`，元素的盒子就是 hero 的
+    padding box，**铺满到底边不依赖任何 background 属性**；左侧黑色渐变改为同尺寸的
+    `<div class="hero-shade">`（`inset:0`），内容层 `.hero-top` / `.hero-body` 提到 `z-index:2`。
+    同时删掉不再使用的 `HERO_SHADE` / `heroBackgroundStyle`（0.49.6 引入的内联背景方案）；
+    `data-hero-bg` 标记改为 `img-layer`。
+  - 验收：`m144` **22 项全过**，新增三条断言 —— 「背景图铺到横幅底边（与 hero 等高 ±1px）」
+    「左侧遮罩同样覆盖到底边」「新代码标记是 img-layer」。
+    像素采样确认：横幅最后一行为图片像素，页面底色只出现在 hero 之外的 1px 边框处。
+
+## [0.49.6] - 2026-11-28
+
+### 改进
+
+- **hero 背景改为「全部内联」**（`utils/profileBackground.ts` 的 `heroBackgroundStyle`、
+  `pages/creator/[handle].vue`、`pages/me/index.vue`）：`background-image` / `size` / `position` /
+  `repeat` / `color` 五项全部写进元素的内联 style（内联优先级只低于 `!important`），
+  这样即使浏览器还留着旧版本的样式表、或 scoped CSS 与新 DOM 错配，背景与遮罩的呈现也不会被覆盖。
+  组件里的 `.hero--image` 只保留文字阴影、按钮底色这类与遮罩无关的规则。
+
+## [0.49.5] - 2026-11-28
+
+### 改进
+
+- **个人主页 hero 加排查标记 `data-hero-bg="shade-in-layer"`**（`pages/creator/[handle].vue`、
+  `pages/me/index.vue`）：遮罩写进背景层后仍有人看到旧视觉，而仅凭「看有没有黑色」无法区分
+  「新代码没加载」与「渲染异常」。现在在控制台执行
+  `document.querySelector('.hero')?.dataset.heroBg` 就能一眼判断：返回 `shade-in-layer` 是新版，
+  返回 `undefined` 是旧页面，`null` 说明当前不在个人主页（`document.querySelector('.hero')` 为 null）。
+
+## [0.49.4] - 2026-11-28
+
+### 改进
+
+- **开发环境下公开页不再走 SWR 缓存**（`apps/web/nuxt.config.ts`）：
+  新增 `pageCache(seconds)` —— 构建产物仍按规范做 ISR + 后台刷新，`nuxt dev` 下返回
+  `{ ssr: true, cache: false }`。此前 `/creator/**` 是 `swr: 300`，改完样式后 5 分钟内刷新拿到的
+  仍是旧 HTML（内联样式与 DOM 结构都是旧的），现象与「改完没生效」无法区分 ——
+  本轮「主页背景遮罩有缺口」就被它带偏过一次：桌面端反复刷新一直命中旧页面，
+  而移动端首次访问拿的是新 HTML，因此出现「桌面有缺口、移动端正常」的错觉。
+  生产行为不变（`/`、`/video/**`、`/image/**`、`/creator/**`、`/topic/**`、`/category/**`、
+  `/sitemap*`、`/robots.txt` 的秒数原样保留）。
+
+## [0.49.3] - 2026-11-28
+
+### 修复
+
+- **主页背景的黑色遮罩仍有缺口、且上下不一致**（`utils/profileBackground.ts`、
+  `pages/creator/[handle].vue`、`pages/me/index.vue`）：
+  - 现象：0.49.2 改用独立 `<div class="hero-shade">` 后，部分环境里左侧黑色仍只覆盖一小块，
+    按钮右侧整段露出清晰背景，且同一列上「上黑下亮」。
+  - 根因：遮罩是**独立的一层**，它的盒子与 backdrop 内容分两次绘制；只要这一层的高度、
+    合成图层或浏览器缩放导致边缘取整有偏差，就会出现错位缺口，和渐变本身无关。
+  - 改法：**把遮罩并进 hero 自己的 `background-image`** ——
+    `background-image: HERO_SHADE, url(...)`（第一层是左侧黑色渐变，第二层是背景图），
+    由浏览器一次性绘制、共用同一个盒子，不存在高度差与合成错位。
+    删除 `.hero-shade` 元素与样式；`background-size` / `position` / `repeat` 改成逐层写法
+    （`100% 100%, cover` / `center center, center 38%` / `no-repeat, no-repeat`），
+    否则单值会同时作用于两层、图片失去 `cover`。
+  - 渐变曲线同时加深并右移：`rgba(0,0,0,.88) 0% → .86 18% → .76 34% → .6 52% → .38 70%
+    → .16 84% → 0 96%`，左侧 1/3 基本是实黑（头像 / 昵称 / 数据 / 简介都在里面），
+    到 96% 才完全透明 —— 早先版本过渡起点太靠左、中段掉太快，看起来像「黑色被切掉一块」。
+  - 验收：`m144` **21 项全过**，断言改为「遮罩写进背景层（横向 90deg + 背景图同层）」
+    与「不再有独立的遮罩元素」，`cover` 断言改为逐层判断；
+    在 1280 / 1440 / 1920 三种宽度与 1 / 1.5 / 2 三种 DPR 下截图核对，横向亮度单调过渡、无断裂。
+
+## [0.49.2] - 2026-11-28
+
+### 修复
+
+- **主页背景的黑色遮罩出现「缺口」（黑色中段断开、露出清晰背景）**
+  （`pages/creator/[handle].vue`、`pages/me/index.vue`）：
+  - 现象：0.49.1 的横向渐变在部分情况下看起来像只在左侧一小块生效，右侧突然露出原图；
+    滚动或缩放时更明显。
+  - 根因：遮罩是 `.hero::after` 伪元素，而 hero 内的返回钮 / 已关注 / 右上胶囊 / 编辑资料等按钮都带
+    `backdrop-filter: blur()`。Chrome 会为带 `backdrop-filter` 的元素单独建立合成层并重算 backdrop，
+    与同层的伪元素遮罩一起合成时会出现重绘缺口。
+  - 改法：遮罩改成 hero 内的真实元素 `<div class="hero-shade">`
+    （`position:absolute; inset:0; z-index:0`，内容 `.hero-top` / `.hero-body` 仍 `z-index:1`），
+    `.hero--image::after { content: none }` 关掉默认斜向高光；同时**移除 hero 内所有 `backdrop-filter`**
+    （按钮只保留半透明深色底），消除合成层来源。
+  - 渐变曲线从 5 档加到 7 档、相邻档差 ≤0.2
+    （`rgba(0,0,0,.84) 0% → .8 14% → .64 30% → .46 46% → .28 62% → .12 75% → 0 88%`），
+    前 14% 是实黑，避免中段陡降造成的「像被切掉一块」。
+  - 验收：`m144` 新增「遮罩是真实元素而不是伪元素」，遮罩断言改为直接读 `.hero-shade`
+    （横向 90deg + 左端 .8 黑 + 末端全透明），共 21 项全过；`m74` 22 项、`m121` 8 项回归通过。
+    像素采样确认横向单调过渡（同一行 x=100 亮度 62 → x=1200 亮度 245），无断裂。
+
+## [0.49.1] - 2026-11-28
+
+### 改进
+
+- **主页背景不再整块压暗，改成「左侧黑色 → 右侧透明」的横向渐变**
+  （`pages/creator/[handle].vue`、`pages/me/index.vue`）：
+  0.49.0 铺的是上浅下深的整块遮罩，背景图发灰、看不到原图；现在遮罩改为
+  `linear-gradient(90deg, rgba(0,0,0,.8) → rgba(0,0,0,0) 78%)` —— 左半（头像 / 昵称 / 数据 / 简介）
+  压黑保证可读，过 78% 完全透明，右半背景原样露出。渐变层仍是 `.hero::after`，内容 `z-index: 1` 不受影响。
+  配套的**局部**可读性处理（只作用于控件本身，不压画面）：文字双层阴影、
+  返回钮 / 已关注 / 右上胶囊 / 编辑资料 / 编辑资料旁按钮在 `hero--image` 下改用深色半透明底 + 背景模糊，
+  计数与夜街号从 60–72% 白提到 88–95% 白。
+  `m144` 的「没有遮罩」断言改为「左侧横向黑色渐变、右侧透明」（`linear-gradient(90deg` + 末端 rgba(0,0,0,0)）。
+
+## [0.49.0] - 2026-11-28
+
+### 新增
+
+- **个人主页背景图**（迁移 `000032_user_background`、`settings` / `feed` / `auth` 模块、
+  `pages/creator/[handle].vue`、`pages/me/index.vue`、`pages/settings/index.vue`）：
+  - 数据：`users.background_preset smallint`（1–5，指向 `/backgrounds/bj-N.webp`）与
+    `users.background_key text`（自定义上传的对象键）；自定义优先于预设，两者都没有时保留原渐变。
+    迁移会给**存量用户**随机补一张，避免老账号（含种子数据）永远是渐变。
+  - 注册：`CreateUser` 的 INSERT 里 `1 + floor(random()*5)`，新用户一开始就有背景。
+  - 接口：`GET /api/v1/creators/{handle}` 与 `GET /api/v1/me/profile` 增加
+    `background_url`（自定义图签名地址）与 `background_preset`；`PATCH /api/v1/me/profile`
+    支持 `background_preset`（1–5，0 表示回到渐变，同时清掉自定义图）；
+    新增 `POST /api/v1/me/background`（multipart，≤4 MiB，转长边 ≤1920 的 WebP，只存这一份，
+    键 `backgrounds/<uid>/<ts>.webp`，限流 10/10min）与 `DELETE /api/v1/me/background`（回落预设）。
+  - 前端：`utils/profileBackground.ts` 统一「自定义 → 预设 → 渐变」的取值；
+    `hero` 加 `--image` 变体（`cover` + `center 38%` + 上浅下深的可读性遮罩），
+    创作者主页与「我」页同一口径；设置页「账号」组新增「主页背景」——5 张横向缩略图可点选、
+    上传自己的图片、移除自定义。
+  - 素材：`设计文档/素材/背景图/*.webp` 复制为 `apps/web/public/backgrounds/bj-1..5.webp`（220KB）。
+  - 验收：新增 `m144-profile-background.js` 20 项（访客看创作者背景 + cover + 遮罩、
+    新注册随机预设、我页一致、设置页 5 张缩略图与选中态、点选生效、上传自定义、
+    自定义优先于预设、移除后回落预设）；`m74` 的「hero 是渐变横幅」改为
+    「hero 有背景（用户背景图或默认渐变）」。
+
+## [0.48.7] - 2026-11-28
+
+### 改进
+
+- **表情面板取消分类，改为单一列表**（`apps/web/app/components/immersive/EmojiPanel.vue`、
+  `apps/web/app/utils/emoji.ts`）：
+  去掉上方 8 个分类页签（含横向滚动、滚轮映射、两头渐隐那一整套），面板只剩一个表情栅格；
+  清单从「分类数组」改成平铺的 `emojiList`（47 个，按运营给定顺序、重复项已去重：
+  😂 🤣 ❤️ 👍 🔥 😍 👏 😭 😮 🙏 😅 💪 🎉 👀 👌 ✨ 🚀 🚨 🌍 🌃 🌙 🍢 🍺 🍜 🎶 💡 🏮 🎲 🎊 🎁 🏆 🥇
+  💗 💘 💔 💞 🐶 🐱 🐭 🐹 🐰 👎 🤌 🤝 👋 🫶 🤟）。
+  `apps/web/app/data/emoji.json` 删除（唯一引用就是 `emoji.ts`）。底部「表情 / GIF」切换保留
+  —— 那是插入类型，不是分类；弹幕场景（`emojiOnly`）仍不显示它。
+  47 个在桌面 340px 面板里 8 列 6 行、移动端 8 列 6 行，均一屏放下，不再需要滚动。
+  验收脚本：新增 `m143-emoji-flat-list.js` 13 项（无分类条、47 个、顺序与清单逐字一致、
+  无图片、无需滚动、评论面板保留两个页签、点选插入、移动端无溢出）；
+  `m124`（8 分类/32 个 → 单一列表 47 个 + 首尾顺序）、`m51`（移动端分类条断言 → 无分类条）、
+  `m75`（弹幕/评论 hasTabs 反转）同步改写；`m50-emoji-tabs.js` 随分类条一并删除。
+
+## [0.48.6] - 2026-11-28
+
+### 改进
+
+- **「内容声明」统一更名为「自主声明」**：工作台发布设置字段标题与加载提示
+  （`components/publish/PublishSettings.vue`）、发布页三处读取提示（`pages/publish.vue`）、
+  后台审核的字段名与无障碍标签（`components/admin/AdminReview.vue`）、播放页信息层的
+  `aria-label`（`components/immersive/InfoLayer.vue`）全部改词；前端源码里已无「内容声明」字样。
+
+- **作品左下角的自主声明文字改为次级灰**（`components/immersive/InfoLayer.vue`）：
+  `.declarations span` 的 `color` 从 `--vp-im-text-primary`（#f5f5f7）改为
+  `--vp-im-text-secondary`（#a1a1aa）。它是补充说明，不该与描述抢亮度；仍不带边框与底色，
+  字号 12px 不变。层级现在是「描述 / 话题 → 声明」。
+  `m142-declaration-naming.js` 12 项（声明灰色 + 描述主色 + 无框无底色 + 工作台字段名 +
+  源码零旧词 + 后台字段名）。
+
+## [0.48.5] - 2026-11-28
+
+### 改进
+
+- **播放页位置改为跟描述同一行，去掉地图钉图标**（`apps/web/app/components/immersive/InfoLayer.vue`）：
+  原先 POI 单独占一行放在作者名上方，还带一个粉色渐变 SVG 钉子；现在并入 `.caption` 内部，
+  渲染成「文案 · 城市」，不再占额外一行、也不再有图标与渐变 id。
+  两者之间用 `margin-left: 5px` 补间隔 —— 模板里 mustache 紧接 `<span>` 时文本空格会被压缩吞掉，
+  靠文本空格会粘成「文案·城市」。城市名 `white-space: nowrap`，长描述换行时整体落到下一行不被拆半。
+  声明 `declarations` 仍为无框纯文字，位置顺序不变（作者行 → 文案行 → 话题 → 声明）。
+  `m138-topics-declarations.js` 19 项（原「位置在用户名上方」「位置是地图钉图标」两条改为
+  「位置跟在描述后面」「用 · 隔开」「不再带图标」）。
+
+## [0.48.4] - 2026-11-28
+
+### 修复
+
+- **自己发布的作品永远没有话题标签**（`internal/modules/feed/repository.go`）：这是真根因。
+  话题与标签在库里是**两套表** —— 作者在发布页「话题标签」里选的话题写进 `content_topics`
+  （`topics` 表），而 `TagsFor` 只查 `content_tags`（`tags` 表）；种子/程序生成的作品走的是后者，
+  所以「自动创作的作品有标签、自己发的没有」。改法：`TagsFor` 用 `UNION` 合并两个来源，
+  话题只取 `status='available'`（pending 待审核 / rejected 不在公开流露出）。仍是一条 SQL，
+  扫描行数与作品数无关。实测 `f0SH3MAGssfL`（`content_tags` 为空、`content_topics` 有「你好」「美女」）
+  现在正确返回两条标签，首页 / 详情 / 连播 / 创作者页四处一致。
+
+### 改进
+
+- **位置（POI）移到作者名上方，并换成地图钉图标**（`apps/web/app/components/immersive/InfoLayer.vue`）：
+  从「文案下方 + 📍 emoji」改为「作者名上方 + 粉色渐变地图钉 SVG」—— emoji 在部分系统会被渲染成
+  方块，且位置作为「在哪里拍的」这一层信息放在名字上方更符合阅读顺序。渐变 id 用 `useId()`
+  保证每个条目唯一（沉浸流同页渲染多条时不会互相覆盖）。
+
+## [0.48.3] - 2026-11-28
+
+### 修复
+
+- **位置（POI）在首页与作者连播里不显示**（`internal/modules/feed/handler.go`）：上一版把话题与声明
+  补进了列表，但位置仍只在 `compose(full=true)`（详情）里查 `contents.poi`，于是同一个作品
+  「从首页看没有位置、点进详情才有」。现在 `enrichListMeta` 里再用一条 `SELECT id, poi
+  FROM contents WHERE id = ANY($1)` 批量补齐，列表与创作者页（同时也是连播的数据源）都带上。
+
+### 改进
+
+- **内容声明不再做胶囊框**（`apps/web/app/components/immersive/InfoLayer.vue`）：
+  去掉 `border` / `background` / `padding` / `border-radius`，改成与「位置」「文案」同一层的纯文字
+  （12px 主色 + 同款文字阴影）。原来的白描边 + 深底看起来像按钮，也和下方话题标签抢视觉。
+  `m138` 扩到 14 项：新增「列表接口返回位置」「详情页显示位置」「声明无边框」「声明无底色」
+  「首页沉浸流显示位置」「连播里位置与声明」。
+
+## [0.48.2] - 2026-11-28
+
+### 修复
+
+- **发布设置里选的话题标签与内容声明在播放界面不展示**：两处断点叠在一起。
+  ① 后端 `feed` 只在 `compose(entry, full=true)`（详情）里查 `TagsFor` / `LabelsFor`，
+  列表 `/api/v1/feed` 与创作者页 `/api/v1/creators/{handle}` 都走 `full=false`，
+  于是这两条链路**根本没有 tags / declarations 字段** —— 前端只能从 description 里抠 `#话题` 文本，
+  而作者在「发布设置」里选的话题并不写进描述，整条漏掉（`internal/modules/feed/handler.go`）。
+  ② `ImmersiveItem` 虽然被 `ImmersiveDetail` / `AuthorSwipeFeed` 传了 `:declarations`，
+  但它既没声明这个 prop 也没透传给 `InfoLayer`，声明因此在所有播放页都渲染不出来。
+  ③ 首页 `pages/index.vue` 的标签用的是 `tags(item.description)`（纯文本正则），
+  与详情页的 `mergeDetailTags(item.tags, description)` 不是同一口径。
+  改法：新增 `Handler.enrichListMeta(ctx, items)`，按 ID 一次 `ANY` 批量补 tags 与声明
+  （两条 SQL 固定、与条数无关，符合 `PERFORMANCE.md` 的 N+1 约束），`list` 与 `creator`
+  各调一次；`ImmersiveItem` 增加 `declarations?: ContentLabel[]` 并透传；首页改用
+  `mergeDetailTags(item.tags || [], item.description || '')` 并补 `:declarations`。
+  新增 `m138-topics-declarations.js`（8 项）：接口层 tags/声明、详情页话题 + 文案 + 声明、
+  首页沉浸流两者、作者连播话题。三条真实作品分别覆盖「只有话题」「只有声明」两种情况。
+
+## [0.48.1] - 2026-11-28
+
+### 修复
+
+- **无操作淡出的范围收窄到只有下方功能条**（`apps/web/app/components/immersive/ImmersiveItem.vue`）：
+  0.48.0 把右侧操作栏和作者信息层也一起压到 22%，但那两处本来就不抢视线，压暗后反而看不清
+  是谁的作品、有多少赞。现在 `.is-idle` 只作用于 `.player-bar`，`.rail` / `.info` /
+  `.gallery-indicator` 保持原亮度。`m136` 的两条断言随之改成「右侧操作栏保持常亮」
+  「作者信息层保持常亮」，避免以后又被改回去。
+
+## [0.48.0] - 2026-11-28
+
+### 新增
+
+- **播放页浮层无操作 1.5 秒自动淡出**（`apps/web/app/components/immersive/ImmersiveItem.vue`）：
+  播放中 1.5 秒没有指针 / 滚轮 / 键盘 / 触摸动作时，控制条、图集指示器、右侧操作栏、作者信息层
+  一起压暗到 `opacity: .22`，让画面成为唯一焦点；任何动作立刻恢复（240ms 过渡，
+  `prefers-reduced-motion` 下直接切换）。三条刻意的边界：
+  ① **只在播放中生效** —— 暂停时用户多半正在找按钮，压暗反而碍事；
+  ② **鼠标停在控制条上不算无操作**（`pointerenter/leave` 置 `idleHeld`），否则手放在按钮上等 1.5 秒
+  会被压暗；
+  ③ **只降透明度，不隐藏也不禁用 `pointer-events`** —— 观众不用先「唤醒」才能点。
+  监听只挂在激活条目上（`watch(props.active)` 增删），沉浸流不会随渲染条数累积多个监听器。
+  新增 `m136-idle-fade.js`（13 项）：静止后压暗、动鼠标恢复、悬停不压暗、移开再压暗、暂停常亮、
+  按键可唤醒、淡出时仍可点击、移动端同样生效。
+  顺带修 `m119`：起始作品的下标原来写死为 1，作者发了新作品后位置变化会误报，改成按
+  `/api/v1/creators/{handle}` 的公开列表运行时计算。
+
+## [0.47.19] - 2026-11-28
+
+### 改进
+
+- **「连播」「清屏」两个开关的文字也改为控制条主色**（`apps/web/app/components/immersive/ImmersiveItem.vue`）：
+  `.pb-toggle` 的 `color` 从 `--vp-im-text-secondary` 改为 `--vp-im-text-primary`；
+  原来那条 `.pb-toggle.on { color: primary }` 因此变成冗余，一并删除 ——
+  开关的开 / 关只靠左侧滑块底色区分（开态品牌粉、关态 `rgba(255,255,255,.24)`），文字不再随状态变深浅。
+  `m132` 的同色断言把「连播」「清屏」纳入，并新增一条「滑块半透明底 + 文字主色」。
+
+## [0.47.18] - 2026-11-28
+
+### 改进
+
+- **清晰度与倍速两个文字按钮改为控制条主色**（`apps/web/app/components/immersive/ImmersiveItem.vue`）：
+  它们走 `.pb-word` 的 `--vp-im-text-secondary`（`#a1a1aa`），与两侧已统一的图标（`#f5f5f7`）深浅不一。
+  改成 `--vp-im-text-primary` 后整条控制条（播放/时间/弹幕三颗/清晰度/倍速/小窗/音量/循环/全屏）
+  除弹幕开启态的品牌粉外只有一个颜色；`.pb-word.on` 仍在最后，开态照旧覆盖成品牌粉。
+  `m132` 的同色断言把清晰度、倍速一起纳入。
+
+## [0.47.17] - 2026-11-28
+
+### 改进
+
+- **图集轮播按钮也并入同一套图标**（`apps/web/app/components/immersive/ImmersiveItem.vue`）：
+  上一版统一了视频控制条的播放/暂停、音量/静音、全屏，图集浏览器的「自动轮播/暂停轮播」还是
+  `ImIcon` 的 24 网格字形。现在同样换成 32 网格内联 SVG（`viewBox="3 3 26 26"`、`.pb-line` 18×18、
+  `stroke-width="2"`、`currentColor`），与视频那条完全同形同色。`m132` 增到 23 项，
+  新增「图集轮播按钮同规格同色」两条。
+  至此控制条与图集工具条上的静态操作图标全部同一套；移动端顶栏那颗 22px 常驻静音按钮仍走
+  `ImIcon`（尺寸不同，未纳入本次统一）。
+
+## [0.47.16] - 2026-11-28
+
+### 改进
+
+- **控制条图标全部统一为同一套 32 网格，并统一颜色**（`apps/web/app/components/immersive/ImmersiveItem.vue`）：
+  播放/暂停、音量/静音、全屏这三组原来还是 `ImIcon` 的 24 网格（stroke 1.7），与已换的弹幕三颗、
+  小窗、循环（32 网格、stroke 2）混排时线宽与视觉重量不一致。现在全部改成内联 SVG，
+  规格完全对齐：`viewBox="3 3 26 26"`、`18×18`（`.pb-line`）、`stroke-width="2"`、
+  颜色一律 `currentColor`；图形按原 24 网格形状等比换算到 32 网格（描边三角、双竖线暂停、
+  喇叭 + 声波/叉、四角 L 形全屏）。图集工具条那处「全屏」一并替换。
+  颜色统一：新增 `.pb-word.pb-icon { color: inherit }` —— 图标型按钮（弹幕开关/设置）跟随
+  控制条主色 `rgb(245,245,247)`，不再走 `.pb-word` 的次级灰 `rgb(161,161,170)`；
+  倍速/清晰度这类文字按钮仍保持次级灰，弹幕开启态的 `--vp-im-accent` 由 `.pb-word.on` 覆盖。
+  `m132` 扩到 21 项：覆盖五个图标的图形特征/尺寸/描边、音量静音两态互换、
+  以及「除弹幕开关外全部同色 + 开启态粉色」。`m129` 的「关闭态用次级灰」断言同步改为控制条主色。
+
+## [0.47.15] - 2026-11-28
+
+### 改进
+
+- **控制条「小窗」与「循环播放」换成同一套 32 网格图标**（`apps/web/app/components/immersive/ImmersiveItem.vue`）：
+  两颗原来走 `ImIcon` 的 24 网格字形（stroke-width 1.7），与弹幕三颗的 32 网格混排时线宽和视觉重量不一致。
+  现在改为内联 SVG，规格与弹幕三颗完全对齐 —— `viewBox="3 3 26 26"`、`18×18`（新增 `.pb-line` 类）、
+  `stroke-width="2"`、颜色一律 `currentColor`（跟随 `.pb-secondary` 的次级灰）。
+  小窗由「播放器外框 + 右下圆角小窗 + 左上进入箭头（填充）」三部分构成，循环是单条闭合箭头路径；
+  原 SVG 的 `#4E5969` 同样换成 `currentColor`。`ImIcon` 里的 `pip` / `loop` 字形保留未删（移动端可复用）。
+  新增 `m132-player-icons.js`（14 项）：图形构成、尺寸与 viewBox、描边宽度、与同组「全屏」同色、点击不报错。
+
+## [0.47.14] - 2026-11-28
+
+### 修复
+
+- **弹幕三颗图标看起来比其它图标小一圈**（`apps/web/app/components/immersive/ImmersiveItem.vue`）：
+  32 网格那套图形的包围盒只占 32 的约 59%（旧图标占 72%），同样 18×18 渲染出来实际只有 ~10px，
+  比原来小 20% 以上。改法：`viewBox` 从 `0 0 32 32` 收紧到 `3 3 26 26` ——
+  图形的显示宽度从 ~10px 回到 ~13px，与旧图标持平；`svg` 盒子仍是 18×18、点击区 30×30，
+  布局与相邻的「表情」「发送」不变（`m129` 增加 viewBox 断言，防止以后被改回 32 网格）。
+
+## [0.47.13] - 2026-11-28
+
+### 改进
+
+- **播放器弹幕三颗图标统一为 32 网格线性风格**（`apps/web/app/components/immersive/ImmersiveItem.vue`）：
+  换成同一套图形 —— 开关两态与「弹幕设置」都是「气泡 + 弹字」，右下角分别挂对勾（开）、
+  带斜线的方形标记（关）、齿轮（设置）。原 SVG 里的 `#4E5969` 深灰与 `#F04142` 红勾统一改成
+  `currentColor`：控制条是深色底，深灰看不见；且开态本来就是品牌粉，单色才能与相邻图标一致。
+  尺寸仍 18×18（`.pb-danmaku`），点击区 30×30，开启态品牌粉 / 关闭态次级灰不变。
+  `m129-danmaku-icon.js` 扩到 15 项（含「开态有对勾无关闭标记」「关态有标记无对勾」
+  「设置图标同系列同尺寸」）。
+
+## [0.47.12] - 2026-11-28
+
+### 改进
+
+- **播放器弹幕开关换成「气泡 + 弹字」图标**（`apps/web/app/components/immersive/ImmersiveItem.vue`）：
+  开启态是新给的文字气泡图形，关闭态是同一图形加一道斜杠穿过气泡。尺寸与配色沿用改造前的口径 ——
+  图标 18×18（`.pb-danmaku`）、点击区 30×30、开启态品牌粉（`--vp-im-accent`）、关闭态次级灰
+  （`#a1a1aa`）；两个 path 都是 `fill="currentColor"`，靠 nonzero 自然镂空，未加
+  `fill-rule` / `fill-opacity`。新增 `m129-danmaku-icon.js`（12 项）把「图形特征 + 尺寸 + 两态颜色 +
+  aria 状态 + 来回切换」钉住，避免以后换图标时尺寸/配色漂移。
+
+## [0.47.11] - 2026-11-28
+
+### 修复
+
+- **清缓存后 `CssSyntaxError: Unknown word useCaptcha` 仍会复发**（`apps/web`）：0.47.10 判定为
+  「`.nuxt/cache` 残留」并不完整 —— 清空 `.nuxt` 全部生成物后重启，错误依旧出现一次，
+  位置在 `Rendering GET /publish` 之后。真实触发源是**还开着的旧标签页**：组件删掉 `<style>` 块后，
+  这些页面在 HMR 重连时仍按旧模块地址请求 `Xxx.vue?vue&type=style&index=0&scoped=…`，
+  Vue 插件找不到对应块就把整份 SFC 交给 PostCSS，于是报语法错并弹满屏浮层（服务端 HTML 本身是干净的）。
+  改法：`nuxt.config.ts` 新增开发期插件 `staleSfcStyleGuard`（`apply: 'serve'`、`enforce: 'pre'`）——
+  在请求进入 Vue 插件之前，按 `/_nuxt/` 前缀映射回 `apps/web/app/…` 读源文件，
+  确认**没有 style 块**时直接回 `200 text/css` 的空样式；有 style 块的组件原样放行，不误伤。
+  现在旧标签页重连只会少一条 CSS，不再红屏。新增 `m128-stale-style-guard.js`（7 项）双向验证
+  「该拦的拦住 / 正常样式不被替换」。
+
+## [0.47.10] - 2026-11-28
+
+### 修复
+
+- **开发环境任意页面 500：`CssSyntaxError ... Unknown word useCaptcha`**（`apps/web`）：现象是
+  dev 下打开任何页面（包括后台点「举报中心」里的对象标题跳转）都可能报
+  `CaptchaDialog.vue?vue&type=style&index=0&scoped=94bb48b0&lang.css:4:9: Unknown word useCaptcha`，
+  并被 Vite 叠加成编译错误。根因是 0.47.8 把 `CaptchaDialog.vue` 的 `<style scoped>` 换成
+  `useHead` 注入后，`.nuxt/cache`（约 36MB 的 Vite 转换缓存）与 `node_modules/.vite` 里仍留着
+  「这个组件有 style 块」的旧记录：浏览器/模块图继续请求 `?vue&type=style&index=0`，插件拿不到
+  对应块就把整份 SFC 当 CSS 交给 PostCSS，第 4 行正是 `import { useCaptcha ... }`。
+  改法：删除两处缓存后重启 dev（`?type=style` 那个地址从 500 变 404，组件里已确认没有 style 块）；
+  顺手把组件注释里那串 `<style scoped>` 改成文字描述，避免排查时误判。
+  另附对照实验结论：`@vue/compiler-sfc` 解析 script 内注释里的 `<style>` 字样时
+  `descriptor.styles.length` 仍为 0（不会被当成块起点），所以问题不在注释，只在缓存。
+  新增 `.tools/headless-test/m127-admin-report-jump.js`（9 项）覆盖「后台 → 举报中心 → 点对象标题
+  → 目标作品页」这条链路，以后同类编译失败会被它拦住。
+
+## [0.47.9] - 2026-11-28
+
+### 修复
+
+- **Wappalyzer 把站点标成用了 hCaptcha / GeeTest（关闭人机验证时）**：现象是后台人机验证选
+  「关闭」，第三方技术栈探测器仍然在「安全」分类下列出 hCaptcha 与 GeeTest，看起来像前端
+  偷偷加载了验证代码。根因不在页面也不在 JS —— `apps/web/server/plugins/security-headers.ts`
+  把四家的域名（`js.hcaptcha.com`、`static.geetest.com`、`challenges.cloudflare.com`、
+  `www.gstatic.com` 等）**静态**拼进了 CSP 的 `script-src`/`frame-src`/`img-src`/`connect-src`，
+  而这类探测器正是读响应头里的脚本来路判定技术栈（注释里原本也写着「CSP 是静态响应头、
+  读不到后台配置」）。改法：CSP 改成按开关生成 —— `buildCSP(withCaptcha)`，开关由
+  `captchaEnabled()` 读 `/api/v1/auth/captcha/config` 并缓存 30 秒；关闭时四组域名一个都不出现，
+  开启时原样放行；后端不可达/超时沿用上次判定（初始放行），保证真实验证不会被 CSP 拦死。
+  顺带把首屏最后两个带服务商暗示的模块收干净：`useCaptchaGate.ts` 改名 `useHumanCheck.ts`
+  （`needsHumanCheck` / `submitWithHumanCheck`，命名不再带服务商字样 —— 探测器也会正则扫 JS 内容），
+  `useCaptchaDialog.ts` 删除，`app.vue` 与 `useCaptcha.ts` 各自用同一个 `captcha-dialog` state key
+  声明（同 key 即同一份状态）。现在关闭状态下：登录页请求列表零 `captcha` 字样、CSP 零验证域名、
+  HTML 零服务商字样，`useCaptcha.ts` 与 `CaptchaDialog.vue` 一条都不下载。
+
+## [0.47.8] - 2026-11-28
+
+### 修复
+
+- **关闭人机验证时仍会加载验证相关代码**（`apps/web`）：现象是 Network 里能看到
+  `CaptchaDialog.vue?type=style`、`composables/useCaptcha.ts`，登录页一进来还会请求
+  `/api/v1/auth/captcha/config`，看起来像「没启用却下载了一整套验证」。根因有三处：
+  ① 弹窗组件的样式写在 `<style scoped>` 里，Nuxt 开发模式会把全图组件的 scoped 样式作为
+  独立 `<link>` 列进每个页面的 SSR 输出（生产则是随 chunk 走的独立 CSS）；
+  ② 根组件 `app.vue` 为了读 `dialog.open` 直接 `useCaptcha()`，把整个编排层（配置请求 +
+  弹窗流程）带进首屏 chunk；③ 登录页 `onMounted` 主动 `load()` 探测开关。
+  改法：样式搬进 `components/base/captchaStyles.ts` 字符串，由弹窗组件 `useHead` 在打开时
+  注入（卸载自动移除，CSP 的 `style-src 'unsafe-inline'` 已放行），组件不再含 `<style>`；
+  新增 `composables/useCaptchaDialog.ts`（只含一个 `useState`）供根组件读开关；新增
+  `composables/useCaptchaGate.ts` 承担「提交 → 判定 `captcha_required` → 动态 import 编排层
+  → 重试」的兜底，`login.vue` / `reset-password.vue` / `settings/index.vue` 改用
+  `submitWithCaptcha`；`useCaptcha.prompt()` 改为「未读配置就先读」，删掉登录页的预查。
+  现在关闭状态下首屏只剩两个极小模块（`useCaptchaDialog.ts` 一个 `useState`、
+  `useCaptchaGate.ts` 几十行判定），`useCaptcha.ts` 与 `CaptchaDialog.vue` 一条都不下载，
+  `/auth/captcha/config` 零请求；后台开启后链路不变（弹窗 → 带 token 自动重试）。
+
+## [0.47.7] - 2026-11-28
+
+### 改进
+
+- **人机验证组件改为按需加载，关闭时连代码都不下载**：此前 `CaptchaDialog` 静态挂在 `app.vue`，
+  四家服务商的挂载逻辑（约 6KB）随主包下发，即使后台关着验证也会被下载。改法：
+  `defineAsyncComponent(() => import('~/components/base/CaptchaDialog.vue'))` + `v-if="captchaOpen"`，
+  只有服务端回 `captcha_required`、弹窗真要打开时才拉这个独立 chunk；服务商脚本仍是挂载时再插 `<script>`。
+  注意 `CaptchaDialog` 要在 `onMounted` 里补一次首次挂载：异步组件创建时 `open` 已经是 true，
+  `watch` 不会为初始值触发，而 `nextTick` 又早于组件真正插进 DOM（`host` 还是 null），
+  只靠 `immediate` 会得到一个空白弹窗。
+  验证脚本 `.tools/headless-test/m125-captcha-lazy-chunk.js`：关闭时零 chunk、零服务商脚本、无弹窗（5 项）；
+  `m115-captcha-ui.js` 12 项（开启后弹窗→令牌→自动重试登录、2FA 只在动态码一步验证）通过。
+
+## [0.47.6] - 2026-11-28
+
+### 修复
+
+- **人机验证关闭时不再把上一家的站点密钥发给匿名访客**：`/api/v1/auth/captcha/config` 以前无条件返回
+  `provider` 与 `site_key`，关掉验证后前端仍能拿到上次配置的 Turnstile key（后台切到「关闭」只改了
+  `provider`，key 留在库里）。改法：`captcha.Config.Public()` 在 `Enabled()` 为假时统一返回
+  `{enabled:false, provider:"off", site_key:""}`；后台读接口 `AdminView()` 不变，管理员仍能看到自己填过的值。
+  验证：`curl /api/v1/auth/captcha/config` 返回 `{"enabled":false,"provider":"off","site_key":""}`；
+  `m114-captcha.js` 13 项（开启后仍能正常弹窗与校验）通过。
+
+## [0.47.5] - 2026-11-28
+
+### 改进
+
+- **评论表情改用系统字体，Noto 3D 图片全部下线**：表情面板与评论正文不再渲染 `/emoji3d/*.png`，
+  直接输出 Unicode 字符，由操作系统自带表情字体出图（Windows 是 Segoe UI Emoji、macOS 是
+  Apple Color Emoji、Android 是 Noto Color Emoji）。删除 `apps/web/public/emoji3d/`（226 张 PNG，
+  1.8MB）、导出脚本 `scripts/sync-emoji3d.mjs` 与根 `package.json` 的 `emoji:sync`；
+  `app/utils/emoji.ts` 只保留分类清单，`EmojiPanel` 的格子改用统一字号（22px / 窄屏 24px）保证栅格整齐。
+  评论区表情按原字符渲染，复制、搜索、读屏都能拿到原文；ZWJ 组合（`😮‍💨`、`❤️‍🔥`）与肤色修饰
+  也不会再出现「清单内是 3D 图、清单外是系统字形」的割裂。
+  验证脚本 `.tools/headless-test/m124-emoji-system-font.js`：11 项（正文原字符、面板无 `<img>`、
+  分类与数量不变、点选插入字符本身、全程不请求 `/emoji3d`）。
+
+## [0.47.4] - 2026-11-28
+
+### 修复
+
+- **刷新后「点一下画面」开声音会连带暂停，看起来像开关没记住**：0.47.3 的交互恢复只监听
+  pointerdown / keydown / touchstart 且排除了按钮，点画面虽然能解除静音，但紧接着的 click 又把视频暂停，
+  用户看到的是「点了反而停住」；另外 `playing` 时那条自动恢复没有校验，浏览器拦下解除静音时
+  视频会停在暂停态。改法：交互恢复不再排除画面区域，解除静音后**吞掉紧跟的那一次播放切换**
+  （点画面 / 空格），所以「点一下 = 只开声音、继续播」；自动恢复统一走 `applySound()`，
+  120ms 后校验一次，被浏览器暂停就退回静音续播，绝不把画面停在暂停态。
+  浏览器仍不允许无手势的带声音自动播放，冷启动会先静音起播（这一点靠 Media Engagement Index
+  或第一次交互解锁）。验证脚本 `.tools/headless-test/m123-audio-preference.js` 14 项覆盖上述路径。
+
+## [0.47.3] - 2026-11-28
+
+### 修复
+
+- **声音开关和音量刷新后不再丢失**：现象是每次刷新都要重新点一次「取消静音」，音量滑块也回到 100%。
+  根因是 `<video>` 创建时就写死 `muted = true`，静音状态与音量只活在内存里，刷新即重置。
+  改法：新增 `app/utils/playerAudio.ts`，把 `{ muted, volume }` 存进 localStorage；`useImmersivePlayer`
+  在首次 `load()` 时恢复（不放在 setup，避免 SSR 与客户端首帧的图标记号不一致），`setMuted` / `setVolume`
+  即时落盘。
+  浏览器只允许**静音**自动播放，所以口径是「先静音起播、再按用户选择补声音」：出画面后先试一次解除静音
+  （Chrome 的 Media Engagement Index 放行就直接有声；被拦会在下一帧暂停，180ms 内检测到就退回静音续播，
+  画面不会卡住）；仍被拦时，在页面第一次真实交互（滑动 / 点画面 / 按键，按钮与链接除外）把声音接回来，
+  不用再去点音量键。点了静音会记住静音，刷新后不会被自动打开。
+  验证脚本 `.tools/headless-test/m123-audio-preference.js`：12 项（默认静音、点击落盘、刷新后一次交互即有声、
+  静音同样被记住、音量 0.35 恢复、脏数据回落默认、桌面端同口径）。
+
+## [0.47.2] - 2026-11-28
+
+### 修复
+
+- **同一位用户在视频页和个人主页显示成两张不同的脸**：没有头像的用户（`avatar_key` 为空）在右侧操作栏
+  回落 `/demo/cN.jpeg` 演示照片，个人主页则是昵称首字，看起来像两个人。根因是 `useFeed.avatar()`
+  在没有头像时按 id 取演示图。改法：删掉这条回退，只返回真实头像地址；`ActionRail` 无头像时渲染
+  「昵称首字 + 按用户 id 取的色相底」，与个人主页 / 评论列表同一口径。`/demo/cN.jpeg` 仍作为
+  演示图集的素材保留（`scripts/seed-demo.sql` 在用）。
+- **关系列表（关注 / 粉丝 / 赞过我）永远显示演示照片**：`/api/v1/me/relations` 不返回头像，前端
+  `avatarOf()` 无条件按 id 取 `/demo` 图，连有头像的用户也是陌生人的脸。改法：`RelationItem` 增加
+  `avatar_url`（一次 `Avatars(ANY)` 批量取 key 再签名，SQL 条数与人数无关），前端按「真图 / 昵称首字」
+  两分支渲染。
+  验证脚本 `.tools/headless-test/m122-avatar-consistency.js`：无头像作者的操作栏是「用」、有头像作者是
+  真图、关系列表两种分支都对且不再出现 `/demo` 图。
+
+## [0.47.1] - 2026-11-28
+
+### 修复
+
+- **其他用户个人主页头像显示成「0」**：没有上传过头像的用户（`users.avatar_key` 为空）在 `/creator/<夜街号>`
+  会拿夜街号首字当占位，000009 就是一个「0」，和「我」页（昵称首字）不一致，看着像坏图。根因是创作者页
+  的占位字符取 `nightId.slice(0,1)`，其余页面取昵称首字。改法：统一取 `display_name` 首字（缺省回退
+  「用户 + 夜街号」），并把昵称收成一个 `displayName` computed，页面标题、og:title、头像 alt 都不再各处拼串。
+  验证脚本 `.tools/headless-test/m121-creator-avatar-fallback.js`：无头像用户不渲染 `<img>` 且占位为「用」、
+  有头像用户照常加载、短夜街号 `/creator/9` 同样正确。
+
+## [0.47.0] - 2026-11-28
+
+### 新增
+
+- **非首页沉浸页左上角增加「返回上一页」**：`/video/<slug>`、`/image/<slug>` 与作者连播页的左上角
+  出现与消息 / 创作者页同款的 34×34 圆形返回钮（`←`，`aria-label` 为「返回上一页」）。站内还有上一页
+  就用浏览器回退，直接打开深链接（没有站内历史）时回首页，避免把人留在空白页。
+  组件 `ChromeBars.vue` 新增 `back` 属性，返回钮独立于顶栏定位、层级压在顶栏之上。
+
+### 改进
+
+- **详情页顶栏撤掉「关注 / 推荐」页签**：这两个页签只在首页切频道，详情页点了没有反应；
+  现在详情页与作者连播页的顶栏只保留右侧搜索，左上角交给返回钮（`show-channels=false`）。
+- **暂停时顶栏 / 底栏出现不再影响返回钮**：返回钮固定定位，视频暂停顶栏滑入时只多一层玻璃背景，
+  位置与尺寸都不变；底部控制条贴底 / 抬起仍走 `bottom` 的 200ms 过渡，与底栏出现同步。
+
+## [0.46.0] - 2026-11-28
+
+### 新增
+
+- **从个人主页点进作品后，上下滑动连播这位作者的作品**：`/creator/<夜街号>` 与「我」页的视频卡片
+  链接带上 `?author=<夜街号>`，详情页据此把单条渲染换成作者范围的可滑动列表 —— 滚轮 / 触摸 /
+  `↑` `↓` 切换，滑到哪条自动播哪条，从被点的那条开始，只含视频（图集剔除）。
+  列表复用公开的创作者接口（与个人主页网格同一份数据），当前作品不在公开列表里
+  （自己的草稿 / 私密 / 未审核）时补到第一条，仍可播放；作者不存在或接口失败时退回单条详情。
+  组件 `apps/web/app/components/immersive/AuthorSwipeFeed.vue`，滑动与底栏收起逻辑与首页沉浸流同口径。
+- **作者连播的分享链接带作者范围**：在连播里点分享复制出来的是 `/video/<slug>?author=<夜街号>`，
+  对方打开也在同一位作者的作品之间滑动。不带 `?author=` 的深链接仍是原来的单条详情。
+
+### 修复
+
+- **详情页「晚点再看」状态首屏不取**：详情是 SSR 直出的，`watch(item.id)` 在 setup 阶段就已就位、
+  不会再触发，导致右侧「⋯」菜单里的「晚点再看」永远显示未加入。改法：挂载时在非连播模式主动取一次状态。
+
+## [0.45.4] - 2026-11-28
+
+### 修复
+
+- **作品详情页右上角不再出现「晚点再看」胶囊**：从个人主页、搜索或分类点进作品时，右上角会多出
+  一颗「晚点再看」胶囊，与顶栏「搜索」按钮抢同一块位置（胶囊 `right:20px`、搜索按钮 `right:16px`
+  宽 44px，两者完全重叠）；PC 端视频播放时顶栏自动收起，这颗胶囊就孤零零挂在角落，看起来像
+  残留控件。根因是详情页从 0.10.0 起保留了一颗独立按钮，且只在 `max-width:780px` 时隐藏，
+  桌面端一直与顶栏重叠。改法：下线这颗胶囊与其样式，功能入口只保留右侧「⋯」菜单一项
+  （状态回显、未登录引导、提示文案均不变），右上角只留顶栏搜索。
+  验证脚本 `.tools/headless-test/m118-detail-watchlist-capsule.js`：详情页无胶囊、顶栏搜索按钮
+  中心点命中自身、右上角 72px 内无「晚点再看」文字、菜单入口仍在、390px 同样无胶囊。
+
+## [0.45.3] - 2026-11-28
+
+### 修复
+
+- **新建话题命中敏感词不再直接拒绝**：话题名接入 `spam.Check` 实时检测，未命中时自动创建为
+  `available` 并立即加入已选话题；命中或检测异常时创建为 `pending`，前端提示“已提交审核，
+  通过后即可选用”。同名话题仍幂等返回原记录，其他写接口的敏感词直接拒绝行为不变。
+
+## [0.45.2] - 2026-11-28
+
+### 改进
+
+- **内容声明弹窗字号与网站表单对齐**：标题从 15px 调整为 14px，说明从 12px 调整为
+  11px，声明选项与取消/确定按钮从 13px 统一为 12px；同时收紧选项行内边距并保留
+  44px 最小触控高度，解决弹窗文字偏大、与发布页其他控件不匹配的问题。
+
+## [0.45.1] - 2026-11-28
+
+### 改进
+
+- **内容声明改为单选弹窗**：发布设置不再内联展示多选标签，改为「添加 / 修改」打开
+  「对作品内容添加声明」弹窗；选项替换为内容由AI生成、内容为个人观点或见解、内容为转载信息、
+  内容含营销推广信息、虚构演绎仅供娱乐、无需添加自主声明。取消不修改，确定后随草稿自动保存；
+  作品详情与后台审核最多展示一条声明。
+
+## [0.45.0] - 2026-11-27
+
+### 新增
+
+- **发布设置新增内容声明**：作者可多选「声明原创 / 含AI生成内容 / 未经作者授权，禁止转载 /
+  个人观点，仅供参考 / 内容含营销推广信息 / 含虚构演绎内容」，声明随草稿自动保存与恢复；
+  作品详情在普通标签下方公开展示，后台审核队列同步展示。声明使用独立定义表与关联表，
+  不混入普通标签和搜索结果。
+
+### 修复
+
+- **作品详情不显示数据库普通标签**：详情接口此前只返回标题、简介和位置，没有读取
+  `content_tags`，导致已存标签「城市」等在详情丢失。现在详情批量返回普通标签，并与简介中的
+  `#话题` 合并去重、最多展示 8 个，历史作品无需重新发布即可恢复标签显示。
+
 ## [0.44.0] - 2026-11-16
 
 ### 新增

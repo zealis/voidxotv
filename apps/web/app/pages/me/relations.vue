@@ -15,6 +15,8 @@ interface RelationItem {
   display_name: string
   bio: string
   follower_count: number
+  /** 头像签名地址；空表示该用户没有头像，回退昵称首字。 */
+  avatar_url?: string
   following: boolean
   followed_by: boolean
 }
@@ -51,9 +53,15 @@ const emptyText = computed(() => ({
   likes: '还没有人赞过你的作品。',
 }[tab.value]))
 
-function avatarOf(item: RelationItem): string {
-  // 与信息流一致：没有上传头像时按 id 取演示图，避免空白圆。
-  return `/demo/c${(item.id % 12) + 1}.jpeg`
+// 头像：有就显示真图，没有回退昵称首字（与个人主页同一口径）。
+// 此前这里无条件用 /demo 演示图，连有头像的用户也显示成陌生人的脸。
+function initialOf(item: RelationItem): string {
+  return (item.display_name || item.handle).slice(0, 1).toUpperCase()
+}
+function avatarTint(id: number) {
+  if (!id) return undefined
+  const hue = (id * 47) % 360
+  return { background: `hsl(${hue} 30% 26%)`, color: `hsl(${hue} 55% 78%)` }
 }
 
 // 昵称为空时标题直接用 @handle，副标题就不再重复账号；
@@ -157,7 +165,8 @@ onMounted(async () => {
       <ul v-if="items.length" class="people">
         <li v-for="item in items" :key="item.id">
           <NuxtLink :to="`/creator/${item.handle}`" class="who">
-            <img class="avatar" :src="avatarOf(item)" alt="" loading="lazy">
+            <img v-if="item.avatar_url" class="avatar" :src="item.avatar_url" alt="" loading="lazy">
+            <span v-else class="avatar avatar-fallback" :style="avatarTint(item.id)" aria-hidden="true">{{ initialOf(item) }}</span>
             <span class="meta">
               <span class="name">
                 {{ titleOf(item) }}
@@ -221,6 +230,7 @@ onMounted(async () => {
 }
 .who { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; text-decoration: none; color: inherit; }
 .avatar { width: 42px; height: 42px; border-radius: 50%; object-fit: cover; flex: none; background: rgba(255, 255, 255, 0.08); }
+.avatar-fallback { display: grid; place-items: center; font-size: 16px; font-weight: 600; line-height: 1; user-select: none; }
 .meta { min-width: 0; display: grid; gap: 3px; }
 .name { font-size: 14px; display: flex; align-items: center; gap: 6px; }
 .mutual {

@@ -29,6 +29,10 @@ interface Profile {
   bio: string
   email: string
   avatar_url?: string
+  /** 自定义背景（签名地址）；空表示没上传。 */
+  background_url?: string
+  /** 预设背景编号 1–5。 */
+  background_preset?: number
 }
 
 interface TOTPState {
@@ -64,6 +68,12 @@ const avatarConfirming = ref(false)
 const quietOn = ref(false)
 const quietStart = ref(1320)
 const quietEnd = ref(480)
+
+// 主页背景：5 张预设 + 一张自定义上传图（上传优先，移除后回落到预设）。
+const backgroundPreset = ref(0)
+const backgroundUrl = ref('')
+const backgroundBusy = ref(false)
+const backgroundChoices = Array.from({ length: BACKGROUND_PRESET_COUNT }, (_, i) => i + 1)
 
 // 随机头像 6 选 1：预览走同源代理，选定后才由后端下载并存进头像体系。
 const randomAvatarOpen = ref(false)
@@ -177,6 +187,8 @@ async function load() {
     displayName.value = owner.display_name
     bio.value = owner.bio
     avatarUrl.value = owner.avatar_url || ''
+    backgroundPreset.value = owner.background_preset || 0
+    backgroundUrl.value = owner.background_url || ''
     await loadTOTPState()
     await loadPasskeys()
     asyncState.succeed()
@@ -229,6 +241,74 @@ async function onAvatarPick(event: Event) {
   } finally {
     avatarBusy.value = false
     clearAvatarPreview()
+  }
+}
+
+// ── 主页背景 ──
+async function pickBackgroundPreset(preset: number) {
+  if (backgroundBusy.value || loading.value) return
+  backgroundBusy.value = true
+  message.value = ''
+  try {
+    const result = await api<Profile>('/api/v1/me/profile', {
+      method: 'PATCH', body: { background_preset: preset },
+    })
+    backgroundPreset.value = result?.background_preset ?? preset
+    backgroundUrl.value = result?.background_url || ''
+    if (profile.value) {
+      profile.value.background_preset = backgroundPreset.value
+      profile.value.background_url = backgroundUrl.value
+    }
+    message.value = '主页背景已更新'
+  } catch (error) {
+    message.value = errorMessage(error)
+  } finally {
+    backgroundBusy.value = false
+  }
+}
+
+async function onBackgroundPick(event: Event) {
+  const input = event.target as HTMLInputElement
+  const picked = input.files?.[0]
+  input.value = ''
+  if (!picked) return
+  message.value = ''
+  if (!AVATAR_TYPES.includes(picked.type)) {
+    message.value = '背景仅支持 PNG / JPEG / WebP'
+    return
+  }
+  if (picked.size > 4 * 1024 * 1024) {
+    message.value = '背景图片不能超过 4 MiB'
+    return
+  }
+  backgroundBusy.value = true
+  try {
+    const form = new FormData()
+    form.append('image', picked, picked.name || 'background.webp')
+    const result = await upload<{ background_url: string }>('/api/v1/me/background', form)
+    backgroundUrl.value = result?.background_url || ''
+    if (profile.value) profile.value.background_url = backgroundUrl.value
+    message.value = '主页背景已更新'
+  } catch (error) {
+    message.value = errorMessage(error)
+  } finally {
+    backgroundBusy.value = false
+  }
+}
+
+async function removeBackground() {
+  if (backgroundBusy.value) return
+  backgroundBusy.value = true
+  message.value = ''
+  try {
+    await api('/api/v1/me/background', { method: 'DELETE' })
+    backgroundUrl.value = ''
+    if (profile.value) profile.value.background_url = ''
+    message.value = '已恢复预设背景'
+  } catch (error) {
+    message.value = errorMessage(error)
+  } finally {
+    backgroundBusy.value = false
   }
 }
 
@@ -341,7 +421,6 @@ function openPassword() {
   pwd.error = ''
 }
 
-const human = useCaptcha()
 
 async function changePassword() {
   pwd.error = ''
@@ -350,7 +429,7 @@ async function changePassword() {
   if (pwd.next === pwd.current) { pwd.error = '新密码不能与当前密码相同'; return }
   pwd.busy = true
   try {
-    await human.submit((payload) => api('/api/v1/me/password', {
+    await submitWithHumanCheck((payload) => api('/api/v1/me/password', {
       method: 'POST',
       body: { current_password: pwd.current, new_password: pwd.next, captcha: payload },
     }))
@@ -573,6 +652,38 @@ onBeforeUnmount(() => {
               v-if="avatarUrl && !avatarBusy" type="button" class="avatar-btn ghost"
               @click="avatarConfirming = true"
             >移除</button>
+          </div>
+        </div>
+        <div class="row stacked">
+          <div class="label">
+            <strong>主页背景</strong>
+            <small>展示在个人主页顶部；选一张预设，或上传自己的图片（≤4 MiB）</small>
+          </div>
+          <div class="background-control">
+            <div class="background-presets" role="radiogroup" aria-label="选择预设背景">
+              <button
+                v-for="n in backgroundChoices" :key="n" type="button" class="background-thumb"
+                :class="{ on: !backgroundUrl && backgroundPreset === n }"
+                :style="{ backgroundImage: `url(${presetBackgroundUrl(n)})` }"
+                :aria-pressed="!backgroundUrl && backgroundPreset === n"
+                :aria-label="`预设背景 ${n}`"
+                :disabled="backgroundBusy || loading"
+                @click="pickBackgroundPreset(n)"
+              />
+            </div>
+            <div class="background-actions">
+              <label class="avatar-btn">
+                {{ backgroundBusy ? '处理中…' : '上传图片' }}
+                <input
+                  type="file" accept="image/png,image/jpeg,image/webp" hidden
+                  :disabled="backgroundBusy || loading" @change="onBackgroundPick"
+                />
+              </label>
+              <button
+                v-if="backgroundUrl" type="button" class="avatar-btn ghost"
+                :disabled="backgroundBusy" @click="removeBackground"
+              >移除自定义</button>
+            </div>
           </div>
         </div>
         <div class="row">
@@ -983,6 +1094,21 @@ onBeforeUnmount(() => {
   color: var(--vp-tool-text);
 }
 .avatar-btn.ghost { color: var(--vp-tool-text-2); }
+/* 主页背景：预设是横向缩略图（hero 是宽幅），选中态用品牌粉描边 + 外圈留白。 */
+.background-control { display: grid; gap: 10px; }
+.background-presets { display: flex; flex-wrap: wrap; gap: 10px; }
+.background-thumb {
+  width: 104px; height: 52px; flex: none; padding: 0; cursor: pointer;
+  border-radius: 10px; border: 1px solid var(--vp-tool-border);
+  background-color: var(--vp-tool-surface-2);
+  background-size: cover; background-position: center 38%;
+}
+.background-thumb.on {
+  border-color: var(--vp-tool-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--vp-tool-accent) 45%, transparent);
+}
+.background-thumb:disabled { opacity: .6; cursor: not-allowed; }
+.background-actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 .avatar-btn:disabled { opacity: .6; cursor: not-allowed; }
 .control.input .text { width: 100%; box-sizing: border-box; }
 

@@ -78,6 +78,46 @@ func (r *Repository) Avatars(ctx context.Context, userIDs []int64) (map[int64]st
 	return result, rows.Err()
 }
 
+// TagsFor 一次取回多个作品的可见标签；声明标签不进入这里。
+//
+// 两个来源都要并上：`content_tags`（tags 表，种子与早期数据走这条）和
+// `content_topics`（topics 表，作者在发布页「话题标签」里选的就是它）。
+// 只读前者会让**自己发布的作品永远没有标签** —— 发布流程写的是 content_topics。
+// 话题只取 available：pending（新话题待审核）与 rejected 不该在公开流里露出。
+// 仍是一条 SQL，扫描行数与作品数无关（PERFORMANCE.md）。
+func (r *Repository) TagsFor(ctx context.Context, contentIDs []int64) (map[int64][]string, error) {
+	result := make(map[int64][]string, len(contentIDs))
+	if len(contentIDs) == 0 {
+		return result, nil
+	}
+	rows, err := r.db.Query(ctx, `
+		SELECT content_id, name FROM (
+			SELECT cg.content_id, g.name
+			FROM content_tags cg
+			JOIN tags g ON g.id = cg.tag_id
+			WHERE cg.content_id = ANY($1::bigint[])
+			UNION
+			SELECT ct.content_id, t.name
+			FROM content_topics ct
+			JOIN topics t ON t.id = ct.topic_id
+			WHERE ct.content_id = ANY($1::bigint[]) AND t.status = 'available'
+		) merged
+		ORDER BY content_id, name`, contentIDs)
+	if err != nil {
+		return nil, fmt.Errorf("feed: tags: %w", err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var contentID int64
+		var name string
+		if err := rows.Scan(&contentID, &name); err != nil {
+			return nil, fmt.Errorf("feed: scan tag: %w", err)
+		}
+		result[contentID] = append(result[contentID], name)
+	}
+	return result, rows.Err()
+}
+
 // ListByHandle backs the public creator page; visibility rules are identical to
 // the home feed so a creator page can never expose non-public content.
 func (r *Repository) ListByHandle(ctx context.Context, handle string, cursor int64, limit int) ([]row, error) {
@@ -146,6 +186,11 @@ type CreatorProfile struct {
 	Bio       string `json:"bio"`
 	AvatarKey string `json:"-"`
 	AvatarURL string `json:"avatar_url"`
+	// 个人主页背景：BackgroundURL 是自定义上传图的签名地址（空表示没上传），
+	// BackgroundPreset 是 1–5 的预设编号，前端映射到 /backgrounds/bj-N.webp。
+	BackgroundKey    string `json:"-"`
+	BackgroundURL    string `json:"background_url"`
+	BackgroundPreset int    `json:"background_preset"`
 	// 计数区口径与「我」页面一致（UI 规范 §7 / §10）：获赞只算公开且已通过的作品。
 	ContentCount   int64 `json:"content_count"`
 	LikeCount      int64 `json:"like_count"`
@@ -160,6 +205,7 @@ func (r *Repository) Creator(ctx context.Context, handle string) (CreatorProfile
 	var avatar *string
 	err := r.db.QueryRow(ctx, `
 		SELECT u.handle, u.display_name, u.bio, u.avatar_key, u.role = 'creator',
+		       u.background_preset, COALESCE(u.background_key, ''),
 		       (SELECT count(*) FROM contents c
 		        WHERE c.author_id = u.id AND c.publish_state = 'published'
 		          AND c.review_status = 'approved' AND c.visibility = 'public'
@@ -175,6 +221,7 @@ func (r *Repository) Creator(ctx context.Context, handle string) (CreatorProfile
 		       (SELECT count(*) FROM follows f WHERE f.followee_id = u.id)
 		FROM users u WHERE u.handle = $1 AND u.status = 'active'`, nightid.Normalize(handle)).Scan(
 		&profile.Handle, &profile.DisplayName, &profile.Bio, &avatar, &profile.VerifiedCreator,
+		&profile.BackgroundPreset, &profile.BackgroundKey,
 		&profile.ContentCount, &profile.LikeCount, &profile.FollowingCount, &profile.FollowerCount)
 	if err != nil {
 		return profile, err

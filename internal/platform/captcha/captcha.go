@@ -76,8 +76,13 @@ type Public struct {
 	SiteKey  string   `json:"site_key"`
 }
 
+// Public 给匿名请求的视图。未启用时把 provider 与 site_key 一并清空：
+// 关着的时候前端既不需要、也不该拿到上一家用过的站点密钥（换服务商后这里常留着旧值）。
 func (c Config) Public() Public {
-	return Public{Enabled: c.Enabled(), Provider: c.Provider, SiteKey: c.SiteKey}
+	if !c.Enabled() {
+		return Public{Enabled: false, Provider: ProviderOff, SiteKey: ""}
+	}
+	return Public{Enabled: true, Provider: c.Provider, SiteKey: c.SiteKey}
 }
 
 // AdminView 是后台读接口的视图：secret 只回「是否已配置」。

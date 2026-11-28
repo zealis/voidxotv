@@ -14,6 +14,7 @@
 //   - 超出窗口：destroy HLS / revoke Blob / 卸载 src / 移除元素。
 import type HlsType from 'hls.js'
 import type { FeedItem, FeedMedia } from './useFeed'
+import { clampVolume, readPlayerAudio, savePlayerAudio } from '~/utils/playerAudio'
 
 // 预载态只缓冲头部：够秒开即可，避免窗口内 8 条一起下完整视频。
 const WARM_BUFFER_SECONDS = 6
@@ -99,6 +100,86 @@ export function useImmersivePlayer(options: PlayerOptions = {}) {
   // 池的可观测快照，供验收脚本与调试面板读取。
   const poolInfo = reactive({ slugs: [] as string[], active: '' })
 
+  // 音频偏好（静音 / 音量）在第一次 load() 时才从 localStorage 取：
+  // 放在 setup 里读会让 SSR 输出的图标记号与客户端首帧不一致（静音↔有声）；
+  // 放在 load() 里则总在 onMounted 之后，既没有 hydration 抖动，也赶在首个 video 创建前。
+  let audioRestored = false
+  // wantSound 记住「用户想要有声」，state.muted 反映「当前是否真的静音」。
+  // 两者必须分开：浏览器不允许无手势的带声音自动播放（Chrome 实测解除静音后
+  // 同一帧就把视频 pause），所以冷启动只能静音起播，再找机会把声音接回来。
+  let wantSound = false
+  let playedOnce = false
+  // 冷启动「试一次开声音」每次页面只做一次，失败后等第一次交互。
+  let soundProbeTried = false
+  let releaseGesture: (() => void) | null = null
+  // 交互解除静音后，紧接着的那次「切换播放状态」要被吞掉：
+  // 否则点画面开声音的同时又把视频暂停了（用户看到的是「点了反而停住」）。
+  let swallowToggleUntil = 0
+
+  function restoreAudioOnce(): void {
+    if (audioRestored || !import.meta.client) return
+    audioRestored = true
+    const saved = readPlayerAudio()
+    wantSound = !saved.muted
+    state.volume = saved.volume
+    state.muted = true
+    armFirstGesture()
+  }
+
+  function persistAudio(): void {
+    savePlayerAudio({ muted: !wantSound, volume: state.volume })
+  }
+
+  // 解除静音并**校验**：没有用户手势时 Chrome 会在解除的同一帧把视频 pause，
+  // 120ms 后确认到「静音被改回 / 已被暂停」就退回静音续播，绝不让画面卡住。
+  function applySound(entry: Entry | null): void {
+    if (!entry) return
+    const video = entry.video
+    if (!video.muted) {
+      state.muted = false
+      return
+    }
+    video.muted = false
+    state.muted = false
+    setTimeout(() => {
+      if (video.muted) return
+      if (!video.paused) return
+      video.muted = true
+      state.muted = true
+      void video.play().catch(() => {})
+    }, 120)
+  }
+
+  // 浏览器只在「用户有手势」之后才放行带声音的播放，所以等第一次真实交互：
+  // 点画面 / 滑动 / 按键都算（音量键自己处理，避免「点了取消静音」又被这里抵消）。
+  function armFirstGesture(): void {
+    if (releaseGesture || !import.meta.client) return
+    const handler = (event: Event) => {
+      const target = event.target as HTMLElement | null
+      // 音量键自己负责切换，别抢在它前面改状态。
+      if (target?.closest('.mobile-unmute, .pb-anchor-volume')) return
+      disarm()
+      if (!wantSound) return
+      applySound(activeEntry())
+      // 这次交互本来会切播放状态（点画面 / 空格）时吞掉它：先出声，不要顺手暂停。
+      // 方向键只挪进度，不吞。
+      const isSpace = event.type === 'keydown' && (event as KeyboardEvent).key === ' '
+      if (target?.closest('.media-slot') || isSpace) {
+        swallowToggleUntil = Date.now() + 800
+      }
+    }
+    const disarm = () => {
+      window.removeEventListener('pointerdown', handler, true)
+      window.removeEventListener('keydown', handler, true)
+      window.removeEventListener('touchstart', handler, true)
+      releaseGesture = null
+    }
+    releaseGesture = disarm
+    window.addEventListener('pointerdown', handler, true)
+    window.addEventListener('keydown', handler, true)
+    window.addEventListener('touchstart', handler, true)
+  }
+
   function syncPoolInfo(): void {
     poolInfo.slugs = [...pool.keys()]
     poolInfo.active = activeSlug
@@ -175,7 +256,9 @@ export function useImmersivePlayer(options: PlayerOptions = {}) {
     video.setAttribute('webkit-playsinline', '')
     // 预载态用 auto：要靠它把头部数据真正拉下来；播放态也不需要改回去。
     video.setAttribute('preload', 'auto')
+    // 起播一律静音：带声音的自动播放会被浏览器拦掉，先出画面再恢复声音。
     video.muted = true
+    video.volume = state.volume
     video.loop = true
 
     let entry!: Entry
@@ -183,10 +266,20 @@ export function useImmersivePlayer(options: PlayerOptions = {}) {
 
     video.addEventListener('play', () => {
       entry.ready = true
-      if (isActive()) {
-        state.playing = true
-        state.ended = false
-      }
+      if (!isActive()) return
+      state.playing = true
+      state.ended = false
+      playedOnce = true
+    })
+    // 出画面后试着把声音接回来（每次页面只试一次）：
+    // 浏览器允许（常来的站点有 Media Engagement Index）就直接出声；
+    // 不允许会在解除静音的同一帧 pause，applySound 会退回静音续播。
+    // 失败后交给 armFirstGesture 的第一次交互，用户不需要专门去点音量键。
+    video.addEventListener('playing', () => {
+      if (!isActive() || !wantSound || !video.muted) return
+      if (soundProbeTried) return
+      soundProbeTried = true
+      applySound(entry)
     })
     video.addEventListener('pause', () => {
       if (isActive()) state.playing = false
@@ -512,6 +605,7 @@ export function useImmersivePlayer(options: PlayerOptions = {}) {
 
   // ── 切换当前条目 ──────────────────────────────────────────────
   async function load(item: FeedItem): Promise<void> {
+    restoreAudioOnce()
     const previous = activeSlug ? pool.get(activeSlug) : undefined
     if (previous && previous.slug !== item.slug) {
       // 记住位置：这里不做任何卸载，缓冲原样留着等用户滑回来。
@@ -555,7 +649,7 @@ export function useImmersivePlayer(options: PlayerOptions = {}) {
       if (entry.savedTime > 0) {
         try { entry.video.currentTime = entry.savedTime } catch { /* 元数据未就绪时忽略 */ }
       }
-      entry.video.muted = state.muted
+      entry.video.muted = playedOnce ? state.muted : true
       entry.video.playbackRate = state.rate
       entry.video.volume = state.volume
       if (autoplay) {
@@ -566,8 +660,8 @@ export function useImmersivePlayer(options: PlayerOptions = {}) {
     }
 
     await loadSource(entry, item)
-    // 用户此前手动取消过静音时，新条目不应退回静音。
-    entry.video.muted = state.muted
+    // 用户此前手动取消过静音时，新条目不应退回静音；但首帧之前仍要静音起播。
+    entry.video.muted = playedOnce ? state.muted : true
     entry.video.volume = state.volume
   }
 
@@ -577,6 +671,11 @@ export function useImmersivePlayer(options: PlayerOptions = {}) {
   }
 
   async function toggle(): Promise<void> {
+    // 刚刚由交互解除了静音：这一下点按是用来「开声音」的，不要顺手暂停。
+    if (Date.now() < swallowToggleUntil) {
+      swallowToggleUntil = 0
+      return
+    }
     const entry = activeEntry()
     if (!entry) return
     if (entry.video.paused) {
@@ -598,8 +697,10 @@ export function useImmersivePlayer(options: PlayerOptions = {}) {
 
   function setMuted(value: boolean): void {
     state.muted = value
+    wantSound = !value
     const entry = activeEntry()
     if (entry) entry.video.muted = value
+    persistAudio()
   }
 
   function setRate(rate: number): void {
@@ -617,16 +718,20 @@ export function useImmersivePlayer(options: PlayerOptions = {}) {
   }
 
   function setVolume(value: number): void {
-    state.volume = value
+    const next = clampVolume(value)
+    state.volume = next
     const entry = activeEntry()
-    if (!entry) return
-    const video = entry.video
-    video.volume = Math.min(Math.max(value, 0), 1)
-    // 拉动音量即视为解除静音，否则滑块没有可感知的效果。
-    if (value > 0 && video.muted) {
-      video.muted = false
-      state.muted = false
+    if (entry) {
+      const video = entry.video
+      video.volume = next
+      // 拉动音量即视为解除静音，否则滑块没有可感知的效果。
+      if (next > 0 && video.muted) {
+        video.muted = false
+        state.muted = false
+        wantSound = true
+      }
     }
+    persistAudio()
   }
 
   function seekRatio(ratio: number): void {
@@ -660,6 +765,8 @@ export function useImmersivePlayer(options: PlayerOptions = {}) {
   }
 
   function destroy(): void {
+    releaseGesture?.()
+    releaseGesture = null
     for (const slug of [...pool.keys()]) release(slug)
     activeSlug = ''
     warmQueue.length = 0
