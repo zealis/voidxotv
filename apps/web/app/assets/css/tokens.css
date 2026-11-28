@@ -9,8 +9,15 @@
   --vp-chart-primary: #ff2e7e;
   --vp-chart-secondary: #26deed;
 
-  --vp-font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC",
-    "Microsoft YaHei", "Noto Sans CJK SC", system-ui, sans-serif;
+  /* 正文：鸿蒙 -> 系统字体；标题：抖音美好体 -> 鸿蒙 -> 系统字体。
+     两家的 @font-face 在 public/fonts/yejie-fonts.css（异步加载 + unicode-range 分包），
+     未到达或加载失败时按 font-display: swap 停在系统字体上。 */
+  --vp-font-sans: "HarmonyOS Sans SC", -apple-system, BlinkMacSystemFont,
+    "SF Pro Text", "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC",
+    system-ui, sans-serif;
+  --vp-font-heading: "Douyin Sans", "HarmonyOS Sans SC", -apple-system,
+    BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Microsoft YaHei",
+    "Noto Sans CJK SC", system-ui, sans-serif;
 
   /* 间距、圆角、动效（双体系共用） */
   --vp-space-1: 4px;
@@ -34,6 +41,12 @@
   /* 工具型页面内容栏的统一尺子。以前各页各写一个值（820/860/1080），
      宽屏下留白差异明显；新页面一律引用它，旧页面改造时逐步收敛。 */
   --vp-layout-content-max: 1200px;
+}
+
+/* 标题统一走标题字体栈。抖音美好体只提供 700，所以标题恒为粗体；
+   它只覆盖常用字，生僻字由鸿蒙 400 补位。正文与界面文字取 --vp-font-sans。 */
+h1, h2, h3, h4, h5, h6 {
+  font-family: var(--vp-font-heading);
 }
 
 /* 沉浸界面恒为深色基线，不跟随工具页主题、不提供浅色变体（§5.6 / UI §14）。 */

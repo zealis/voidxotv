@@ -39,6 +39,26 @@
 
 <!-- 下次改动写在这里；发布时由 bump-version.mjs 提升为正式版本条目。 -->
 
+## [0.49.8] - 2026-11-28
+
+### 改进
+
+- **全站换成鸿蒙 + 抖音美好体**（`apps/web/public/fonts/yejie-fonts.css`、`app/assets/css/tokens.css`、
+  `app.vue`、`nuxt.config.ts`、`server/plugins/security-headers.ts`）：
+  - 正文栈 `--vp-font-sans` 改为 鸿蒙 HarmonyOS Sans SC → 系统字体；新增标题栈
+    `--vp-font-heading` = 抖音美好体 Douyin Sans → 鸿蒙 → 系统字体，`h1`–`h6` 统一取它。
+    `app.vue` 里给 `html/body/#__nuxt` 写死的 `-apple-system…` 字体栈改取 `var(--vp-font-sans)`，
+    否则页面根的字体不跟着 token 走（正文实测仍是系统字体）。
+  - `yejie-fonts.css` 共 104 条 `@font-face`（鸿蒙 79 个 `unicode-range` 分包、抖音 25 个），
+    每条都带 `font-display: swap`：首屏先用系统字体排版，网络字体到了再换，失败就一直留在系统字体。
+  - 样式表异步加载：`<link rel="preload" as="style" onload="this.onload=null;this.rel='stylesheet'">`
+    ＋ `<noscript>` 兜底，放在 `app.head.link`；同时给 `cdn.xrbk.cn` 加 `preconnect`。
+    样式表本身由本站出（`/fonts/**`，缓存 7 天），只有 woff2 走第三方镜像。
+  - CSP 的 `font-src` 追加 `https://cdn.xrbk.cn`（`FONT_ORIGINS`），script/style/connect 一律不放宽。
+  - 验收：`m145` 23 项全过 —— 含「异步转 stylesheet」「正文首个字族是鸿蒙」「标题首个字族是抖音」
+    「104 条规则生效」「只下 3–6 个分包」「CSP 未拦字体」「阻断 CDN 时停在系统字体且无脚本报错」，
+    另用 canvas 墨迹签名比对，确认标题/正文确实不是系统字体（中文全宽，量宽度分不出来）。
+
 ## [0.49.7] - 2026-11-28
 
 ### 修复

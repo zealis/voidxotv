@@ -138,6 +138,8 @@ export default defineNuxtConfig({
     // 管理后台固定深色（Token 规范 §5.6），且为私有 SSR。
     '/admin': { ssr: true, headers: { 'Cache-Control': 'private, no-store' } },
     '/admin/**': { ssr: true, headers: { 'Cache-Control': 'private, no-store' } },
+    // 字体样式表是静态文件，内容变化时改文件名里没有 hash，用一周缓存即可。
+    '/fonts/**': { headers: { 'Cache-Control': 'public, max-age=604800' } },
   },
 
   app: {
@@ -149,6 +151,21 @@ export default defineNuxtConfig({
         { name: 'viewport', content: 'width=device-width, initial-scale=1, viewport-fit=cover' },
         { name: 'theme-color', content: '#0A0A1F' },
         { name: 'description', content: '夜街 · 沉浸式短视频' },
+      ],
+      // 字体：样式表用 preload + onload 异步转成 stylesheet，不阻塞首屏绘制；
+      // 脚本不可用时由 <noscript> 兜底。字体文件托管在 cdn.xrbk.cn，
+      // 先 preconnect 省掉 DNS + TLS 往返（CSP 的 font-src 里放行同一域）。
+      link: [
+        { rel: 'preconnect', href: 'https://cdn.xrbk.cn', crossorigin: '' },
+        {
+          rel: 'preload',
+          as: 'style',
+          href: '/fonts/yejie-fonts.css',
+          onload: "this.onload=null;this.rel='stylesheet'",
+        },
+      ],
+      noscript: [
+        { innerHTML: '<link rel="stylesheet" href="/fonts/yejie-fonts.css">' },
       ],
       // §14「主题初始化须在首屏绘制前完成」：同步内联脚本在 SSR 的 <head> 里
       // 先于任何绘制定好 html[data-tool-theme]。localStorage 存用户显式选择，

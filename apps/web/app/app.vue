@@ -65,7 +65,6 @@ body,
   margin: 0;
   background: var(--vp-im-bg, #0a0a1f);
   color: #fff;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC',
-    'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  font-family: var(--vp-font-sans);
 }
 </style>

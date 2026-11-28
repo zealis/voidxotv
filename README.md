@@ -86,6 +86,32 @@ macOS / iOS 是 Apple Color Emoji，Android 是 Noto Color Emoji，不同平台�
 - 评论正文里的表情按原字符渲染，复制、搜索、读屏都能拿到原文。
 - `@` 提及仍是占位入口（`disabled`），功能未实现。
 
+## 字体
+
+正文与标题用两套中文网络字体，2026-11-29 上线：
+
+- **正文** `--vp-font-sans`：HarmonyOS Sans SC（鸿蒙，400）→ 系统字体。
+- **标题** `--vp-font-heading`：Douyin Sans（抖音美好体，700）→ 鸿蒙 → 系统字体。
+  抖音体只提供 700 一档，所以 `h1`–`h6` 恒为粗体；它只覆盖常用字，生僻字由鸿蒙补位。
+- 字体变量在 `apps/web/app/assets/css/tokens.css`，`h1`–`h6` 统一取标题栈；
+  `app.vue` 的 `html/body/#__nuxt` 不再写死字体栈，改取 `var(--vp-font-sans)`。
+- `@font-face` 全部在 `apps/web/public/fonts/yejie-fonts.css`：**104 条**（鸿蒙 79 个分包、
+  抖音 25 个分包），每条都带 `font-display: swap` 与 `unicode-range`。
+  该文件名里的 hash 是分包内容哈希，改字体只需替换这个文件。
+
+三层懒加载（都在 `apps/web/nuxt.config.ts` 的 `app.head` 里）：
+
+1. `font-display: swap` —— 首屏先按系统字体排版，字体到了再换；加载失败永远停在系统字体。
+2. `unicode-range` 分包 —— 浏览器只下载页面实际用到的字所在的分包，冷启动通常 3–6 个。
+3. 样式表异步加载 —— `rel="preload" as="style"` + `onload` 转 `stylesheet`，不阻塞首屏；
+   脚本不可用时由 `<noscript>` 兜底。
+
+**素材来源**：字体文件托管在第三方镜像 `cdn.xrbk.cn`（非华为 / 字节官方源），因此
+CSP 的 `font-src` 只放行这一个域（`server/plugins/security-headers.ts` 的 `FONT_ORIGINS`），
+其余指令不放宽。若该镜像不可用，页面会静默回落到系统字体，功能不受影响；
+要改自托管，把 `yejie-fonts.css` 里的绝对地址换成 `/fonts/...` 并把 woff2 放进
+`apps/web/public/fonts/`，同时删掉 `FONT_ORIGINS`。
+
 ## 两步验证
 
 前台账号（设置 → 账号 → 两步验证）与后台账号（系统设置 → 安全与参数）都支持 TOTP：

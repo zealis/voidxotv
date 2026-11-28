@@ -36,6 +36,11 @@ const CAPTCHA_CONNECT_ORIGINS = [
 ]
 const CAPTCHA_IMG_ORIGINS = ['https://*.hcaptcha.com', 'https://*.geetest.com', 'https://www.gstatic.com']
 
+// 字体（鸿蒙 400 + 抖音美好体 700 的 woff2 分包）托管在第三方镜像上。
+// 只放行 font-src，不给 script/style/connect 任何权限；@font-face 的 CSS 本身
+// 由本站 /fonts/yejie-fonts.css 提供，走的是 style-src 'self'。
+const FONT_ORIGINS = ['https://cdn.xrbk.cn']
+
 // 开发期预览面板通过 iframe 嵌入页面，因此仅在业务环境为 production 时禁止嵌套。
 // 注意不能只看 NODE_ENV：Nuxt 构建产物运行时 NODE_ENV 恒为 production。
 const FRAME_ANCESTORS = process.env.YJ_ENV === 'production' ? "frame-ancestors 'none'" : ''
@@ -71,7 +76,7 @@ function buildCSP(withCaptcha: boolean): string {
     // blob: 是 hls.js 取 MSE playlist/分片的通道（播放器把签名 master 包成
     // Blob URL 再 fetch）；缺它整个 HLS 播放在浏览器里直接失败。
     `connect-src 'self' blob: ${connectOrigins.join(' ')}`,
-    "font-src 'self' data:",
+    `font-src 'self' data: ${FONT_ORIGINS.join(' ')}`,
     "worker-src 'self' blob:",
   ].filter(Boolean).join('; ')
 }
