@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"path"
 	"strings"
 	"time"
 
@@ -25,6 +26,20 @@ func NewCleanupRunner(db *pgxpool.Pool, store ImageStore, maxAttempts int, log *
 		maxAttempts = 8
 	}
 	return &CleanupRunner{db: db, store: store, attempts: maxAttempts, log: log}
+}
+
+func validImageCleanupKey(key string) bool {
+	if key == "" || strings.Contains(key, "..") || strings.Contains(key, `\`) {
+		return false
+	}
+	if strings.HasPrefix(key, "avatars/") || strings.HasPrefix(key, "backgrounds/") {
+		return true
+	}
+	if !strings.HasPrefix(key, "media/") {
+		return false
+	}
+	base := path.Base(key)
+	return base == "poster.webp" || strings.HasPrefix(base, "poster-")
 }
 
 func (r *CleanupRunner) Run(ctx context.Context, interval time.Duration) {
@@ -69,8 +84,7 @@ func (r *CleanupRunner) RunOnce(ctx context.Context) (bool, error) {
 	var message struct {
 		Key string `json:"key"`
 	}
-	if err := json.Unmarshal(payload, &message); err != nil ||
-		(!strings.HasPrefix(message.Key, "avatars/") && !strings.HasPrefix(message.Key, "backgrounds/")) {
+	if err := json.Unmarshal(payload, &message); err != nil || !validImageCleanupKey(message.Key) {
 		if _, err := tx.Exec(ctx, `
 			UPDATE outbox_events
 			SET status = 'failed', attempts = attempts + 1, last_error = 'invalid image cleanup payload', processed_at = now()

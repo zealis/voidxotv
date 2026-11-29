@@ -3,10 +3,13 @@ package upload
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -25,9 +28,17 @@ var allowedContentTypes = map[string]bool{
 	"video/x-matroska": true, "video/x-msvideo": true, "video/mpeg": true,
 }
 
+type multipartStore interface {
+	NewMultipart(ctx context.Context, key, contentType string) (string, error)
+	PresignPart(ctx context.Context, key, uploadID string, part int) (string, error)
+	ListParts(ctx context.Context, key, uploadID string) ([]minio.ObjectPart, error)
+	CompleteMultipart(ctx context.Context, key, uploadID string, parts []minio.CompletePart) error
+	Stat(ctx context.Context, key string) (minio.ObjectInfo, error)
+}
+
 type Handler struct {
 	repo     *Repository
-	store    *objectstore.Store
+	store    multipartStore
 	notifier *queue.Notifier
 	auth     *auth.Handler
 	cfg      config.Config
@@ -39,7 +50,7 @@ type Handler struct {
 // SetRateLimiter 注入写接口限流器。
 func (h *Handler) SetRateLimiter(limiter *ratelimit.Limiter) { h.rate = limiter }
 
-func NewHandler(repo *Repository, store *objectstore.Store, notifier *queue.Notifier,
+func NewHandler(repo *Repository, store multipartStore, notifier *queue.Notifier,
 	authHandler *auth.Handler, cfg config.Config, log *slog.Logger) *Handler {
 	return &Handler{repo: repo, store: store, notifier: notifier, auth: authHandler, cfg: cfg, log: log}
 }
@@ -50,6 +61,7 @@ func (h *Handler) guarded(next http.HandlerFunc) http.Handler {
 
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/uploads", h.guarded(h.create))
+	mux.Handle("POST /api/v1/uploads/{id}/resume", h.guarded(h.resume))
 	mux.Handle("POST /api/v1/uploads/{id}/complete", h.guarded(h.complete))
 	mux.Handle("GET /api/v1/uploads/{id}", h.auth.RequireAuth(http.HandlerFunc(h.status)))
 }
@@ -58,6 +70,7 @@ type createRequest struct {
 	ContentType    string `json:"content_type"`
 	ByteSize       int64  `json:"byte_size"`
 	IdempotencyKey string `json:"idempotency_key"`
+	Checksum       string `json:"checksum,omitempty"`
 	// 发布页草稿自动保存（§6.1）：复用已存在的草稿，而不是再建一条空记录。
 	ContentID int64 `json:"content_id,omitempty"`
 }
@@ -88,6 +101,11 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, ErrInvalidInput)
 		return
 	}
+	if !validChecksum(request.Checksum) {
+		h.writeError(w, r, ErrInvalidInput)
+		return
+	}
+	request.Checksum = strings.ToLower(request.Checksum)
 	if request.IdempotencyKey == "" {
 		key, err := randomKey()
 		if err != nil {
@@ -98,21 +116,41 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 	}
 
 	row, replayErr := h.findByKey(r.Context(), principal.UserID, request.IdempotencyKey)
+	deduplicated := false
 	if replayErr != nil {
 		var err error
-		objectKey, err := objectstore.SourceKey(principal.UserID)
-		if err != nil {
-			h.writeError(w, r, err)
-			return
+		objectKey := ""
+		multipartID := ""
+		actualPartCount := partCount
+		if request.Checksum != "" {
+			sourceKey, sourceSize, sourceType, sourceErr := h.repo.FindSource(r.Context(), principal.UserID, request.Checksum)
+			if sourceErr != nil && !errors.Is(sourceErr, ErrNotFound) {
+				h.writeError(w, r, sourceErr)
+				return
+			}
+			if sourceErr == nil && sourceSize == request.ByteSize && sourceType == request.ContentType {
+				if info, statErr := h.store.Stat(r.Context(), sourceKey); statErr == nil && info.Size == sourceSize {
+					objectKey = sourceKey
+					actualPartCount = 0
+					deduplicated = true
+				}
+			}
 		}
-		multipartID, err := h.store.NewMultipart(r.Context(), objectKey, request.ContentType)
-		if err != nil {
-			h.writeError(w, r, err)
-			return
+		if !deduplicated {
+			objectKey, err = objectstore.SourceKey(principal.UserID)
+			if err != nil {
+				h.writeError(w, r, err)
+				return
+			}
+			multipartID, err = h.store.NewMultipart(r.Context(), objectKey, request.ContentType)
+			if err != nil {
+				h.writeError(w, r, err)
+				return
+			}
 		}
 		uploadJobID, contentID, _, err := h.repo.CreateTicket(r.Context(), principal.UserID,
 			request.ContentID, request.IdempotencyKey, objectKey, multipartID,
-			request.ContentType, request.ByteSize, partCount)
+			request.ContentType, request.ByteSize, actualPartCount, request.Checksum)
 		if err != nil {
 			h.writeError(w, r, err)
 			return
@@ -120,15 +158,22 @@ func (h *Handler) create(w http.ResponseWriter, r *http.Request) {
 		row = ticketRow{
 			uploadJobID: uploadJobID, contentID: contentID,
 			objectKey: objectKey, multipartID: multipartID,
-			declaredSize: request.ByteSize, partCount: partCount, status: "pending",
+			declaredSize: request.ByteSize, partCount: actualPartCount, status: "pending",
 		}
+	}
+	if row.multipartID == "" {
+		deduplicated = true
 	}
 
 	ticket := Ticket{
 		UploadJobID: row.uploadJobID, ContentID: row.contentID,
 		ObjectKey: row.objectKey, UploadID: row.multipartID,
-		PartSize:  objectstore.PartSize,
+		PartSize: objectstore.PartSize, Deduplicated: deduplicated,
 		ExpiresAt: time.Now().UTC().Add(objectstore.PartURLTTL),
+	}
+	if deduplicated {
+		httpserver.JSON(w, http.StatusCreated, ticket)
+		return
 	}
 	for part := 1; part <= row.partCount; part++ {
 		signedURL, err := h.store.PresignPart(r.Context(), row.objectKey, row.multipartID, part)
@@ -163,6 +208,51 @@ func (h *Handler) findByKey(ctx context.Context, ownerID int64, idemKey string) 
 	}, nil
 }
 
+func (h *Handler) resume(w http.ResponseWriter, r *http.Request) {
+	uploadJobID, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	principal, _ := auth.PrincipalFromContext(r.Context())
+	contentID, objectKey, multipartID, _, partCount, status, err :=
+		h.repo.Load(r.Context(), uploadJobID, principal.UserID)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	if status != "pending" || multipartID == "" {
+		h.writeError(w, r, ErrConflict)
+		return
+	}
+	uploaded, err := h.store.ListParts(r.Context(), objectKey, multipartID)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	completed := make([]CompletedPart, 0, len(uploaded))
+	for _, part := range uploaded {
+		if part.PartNumber < 1 || part.PartNumber > partCount || strings.TrimSpace(part.ETag) == "" {
+			continue
+		}
+		completed = append(completed, CompletedPart{PartNumber: part.PartNumber, ETag: part.ETag})
+	}
+	sort.Slice(completed, func(i, j int) bool { return completed[i].PartNumber < completed[j].PartNumber })
+	ticket := Ticket{
+		UploadJobID: uploadJobID, ContentID: contentID, ObjectKey: objectKey, UploadID: multipartID,
+		PartSize: objectstore.PartSize, CompletedParts: completed, Resumed: true,
+		ExpiresAt: time.Now().UTC().Add(objectstore.PartURLTTL),
+	}
+	for part := 1; part <= partCount; part++ {
+		signedURL, err := h.store.PresignPart(r.Context(), objectKey, multipartID, part)
+		if err != nil {
+			h.writeError(w, r, err)
+			return
+		}
+		ticket.Parts = append(ticket.Parts, PresignedPart{PartNumber: part, URL: signedURL})
+	}
+	httpserver.JSON(w, http.StatusOK, ticket)
+}
+
 type completeRequest struct {
 	Parts []CompletedPart `json:"parts"`
 }
@@ -184,33 +274,37 @@ func (h *Handler) complete(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, err)
 		return
 	}
-	if len(request.Parts) != partCount || len(request.Parts) == 0 {
-		h.writeError(w, r, ErrBadParts)
-		return
-	}
-	parts := make([]minio.CompletePart, 0, len(request.Parts))
-	for i, part := range request.Parts {
-		if part.PartNumber != i+1 || strings.TrimSpace(part.ETag) == "" {
+	actualSize := declaredSize
+	if multipartID != "" {
+		if len(request.Parts) != partCount || len(request.Parts) == 0 {
 			h.writeError(w, r, ErrBadParts)
 			return
 		}
-		parts = append(parts, minio.CompletePart{PartNumber: part.PartNumber, ETag: part.ETag})
+		parts := make([]minio.CompletePart, 0, len(request.Parts))
+		for i, part := range request.Parts {
+			if part.PartNumber != i+1 || strings.TrimSpace(part.ETag) == "" {
+				h.writeError(w, r, ErrBadParts)
+				return
+			}
+			parts = append(parts, minio.CompletePart{PartNumber: part.PartNumber, ETag: part.ETag})
+		}
+		// S3 must complete successfully before any durable job state is written.
+		if err := h.store.CompleteMultipart(r.Context(), objectKey, multipartID, parts); err != nil {
+			h.writeError(w, r, err)
+			return
+		}
+		info, err := h.store.Stat(r.Context(), objectKey)
+		if err != nil {
+			h.writeError(w, r, err)
+			return
+		}
+		actualSize = info.Size
 	}
-	// S3 must complete successfully before any durable job state is written.
-	if err := h.store.CompleteMultipart(r.Context(), objectKey, multipartID, parts); err != nil {
-		h.writeError(w, r, err)
-		return
-	}
-	info, err := h.store.Stat(r.Context(), objectKey)
-	if err != nil {
-		h.writeError(w, r, err)
-		return
-	}
-	if info.Size <= 0 || (declaredSize > 0 && info.Size != declaredSize) {
+	if actualSize <= 0 || (declaredSize > 0 && actualSize != declaredSize) {
 		h.writeError(w, r, ErrSizeMismatch)
 		return
 	}
-	transcodeJobID, contentID, err := h.repo.Complete(r.Context(), uploadJobID, principal.UserID, info.Size)
+	transcodeJobID, contentID, err := h.repo.Complete(r.Context(), uploadJobID, principal.UserID, actualSize)
 	if err != nil {
 		h.writeError(w, r, err)
 		return
@@ -249,6 +343,17 @@ func pathID(w http.ResponseWriter, r *http.Request) (int64, bool) {
 	return id, true
 }
 
+func validChecksum(value string) bool {
+	if value == "" {
+		return true
+	}
+	if len(value) != sha256.Size*2 {
+		return false
+	}
+	_, err := hex.DecodeString(value)
+	return err == nil
+}
+
 func randomKey() (string, error) {
 	buf := make([]byte, 18)
 	if _, err := rand.Read(buf); err != nil {
@@ -267,6 +372,8 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		status, code, message = http.StatusBadRequest, "invalid_input", err.Error()
 	case errors.Is(err, ErrNotFound):
 		status, code, message = http.StatusNotFound, "not_found", "upload not found"
+	case errors.Is(err, ErrConflict):
+		status, code, message = http.StatusConflict, "conflict", err.Error()
 	}
 	if status == http.StatusInternalServerError {
 		h.log.Error("upload error", "error", err, "path", r.URL.Path)

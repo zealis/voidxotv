@@ -8,6 +8,7 @@
 package content
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -35,6 +36,37 @@ var (
 func isPosterKey(key string) bool {
 	base := path.Base(key)
 	return base == "poster.webp" || strings.HasPrefix(base, "poster-")
+}
+
+func replacePosterEntries(files []any, newEntry any) ([]any, []string) {
+	kept := make([]any, 0, len(files)+1)
+	oldKeys := make([]string, 0, 1)
+	for _, entry := range files {
+		fileMap, isMap := entry.(map[string]any)
+		if !isMap {
+			kept = append(kept, entry)
+			continue
+		}
+		entryKey, _ := fileMap["key"].(string)
+		if isPosterKey(entryKey) {
+			oldKeys = append(oldKeys, entryKey)
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	kept = append(kept, newEntry)
+	return kept, oldKeys
+}
+
+func enqueueCoverDelete(ctx context.Context, tx pgx.Tx, key string) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO outbox_events (event_key, event_type, payload)
+		VALUES ($1, 'image.delete', jsonb_build_object('key', $2::text))
+		ON CONFLICT (event_key) DO NOTHING`, "image-delete:"+key, key)
+	if err != nil {
+		return fmt.Errorf("cover: enqueue image delete: %w", err)
+	}
+	return nil
 }
 
 func (h *Handler) registerCoverRoutes(mux *http.ServeMux) {
@@ -150,22 +182,10 @@ func (h *Handler) setCover(w http.ResponseWriter, r *http.Request) {
 	rollbackObject := func() { _ = h.imageStore.Remove(ctx, key) }
 
 	rawFiles, _ := manifest["files"].([]any)
-	kept := make([]any, 0, len(rawFiles)+1)
-	for _, entry := range rawFiles {
-		fileMap, isMap := entry.(map[string]any)
-		if !isMap {
-			kept = append(kept, entry)
-			continue
-		}
-		entryKey, _ := fileMap["key"].(string)
-		if isPosterKey(entryKey) {
-			continue // 旧封面让位给新版本；cover-* 条目保留作历史与回退
-		}
-		kept = append(kept, entry)
-	}
-	kept = append(kept, map[string]any{
+	newEntry := map[string]any{
 		"key": key, "byte_size": len(data), "content_type": mime,
-	})
+	}
+	kept, oldKeys := replacePosterEntries(rawFiles, newEntry)
 	manifest["files"] = kept
 	updated, err := json.Marshal(manifest)
 	if err != nil {
@@ -179,6 +199,13 @@ func (h *Handler) setCover(w http.ResponseWriter, r *http.Request) {
 		rollbackObject()
 		h.writeError(w, r, err)
 		return
+	}
+	for _, oldKey := range oldKeys {
+		if err := enqueueCoverDelete(ctx, tx, oldKey); err != nil {
+			rollbackObject()
+			h.writeError(w, r, err)
+			return
+		}
 	}
 	if state == "published" {
 		// 已发布内容换封面要让预渲染页 / CDN 失效（§7.5）。

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/yejie/voidxotv/internal/modules/notifications"
@@ -30,11 +31,27 @@ func (r *Repository) DB() *pgxpool.Pool { return r.db }
 
 // ── 审计与账号 ────────────────────────────────────────────────────
 
+type auditExecutor interface {
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
+
+type AuditContext struct {
+	Role      string
+	Action    string
+	IP        any
+	UserAgent string
+}
+
 func (r *Repository) WriteAudit(ctx context.Context, adminID int64, role, action,
+	objectType, objectID string, before, after, ip any, userAgent string) error {
+	return writeAudit(ctx, r.db, adminID, role, action, objectType, objectID, before, after, ip, userAgent)
+}
+
+func writeAudit(ctx context.Context, executor auditExecutor, adminID int64, role, action,
 	objectType, objectID string, before, after, ip any, userAgent string) error {
 	beforeJSON, _ := json.Marshal(before)
 	afterJSON, _ := json.Marshal(after)
-	_, err := r.db.Exec(ctx, `
+	_, err := executor.Exec(ctx, `
 		INSERT INTO admin_audit_logs
 		  (admin_id, role, action, object_type, object_id, before_summary, after_summary,
 		   ip_address, created_at)
@@ -143,6 +160,7 @@ type ReviewItem struct {
 	Handle         string                    `json:"handle"`
 	PublishedAt    string                    `json:"published_at"`
 	ReviewStatus   string                    `json:"review_status"`
+	UnpublishAt    *time.Time                `json:"unpublish_at,omitempty"`
 	RiskScore      int                       `json:"risk_score"`
 	ReportCount    int                       `json:"report_count"`
 	RiskLabels     []string                  `json:"risk_labels"`
@@ -160,7 +178,7 @@ type AdminContentDeclaration struct {
 const reviewQueueSQL = `
 	SELECT c.id, c.slug, c.type, c.title, c.author_id, u.handle,
 	       to_char(COALESCE(c.published_at, c.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
-	       c.review_status,
+	       c.review_status, c.unpublish_at,
 	       COALESCE(rp.reports, 0)::int,
 	       COALESCE(sg.machine, 0)::int,
 	       COALESCE(sg.copyright, 0)::int,
@@ -189,7 +207,8 @@ const reviewQueueSQL = `
 	  AND ((c.review_status IN ('pending', 'limited'))
 	       OR (c.review_status = 'approved'
 	           AND (COALESCE(rp.reports, 0) > 0 OR COALESCE(sg.machine, 0) > 0
-	                OR COALESCE(sg.copyright, 0) > 0)))
+	                OR COALESCE(sg.copyright, 0) > 0))
+	       OR c.unpublish_at IS NOT NULL)
 `
 
 func (r *Repository) ReviewQueue(ctx context.Context, limit int) ([]ReviewItem, error) {
@@ -258,7 +277,7 @@ func scanReviewItems(rows pgx.Rows) ([]ReviewItem, error) {
 		var item ReviewItem
 		var reports, machine, copyright int
 		if err := rows.Scan(&item.ContentID, &item.Slug, &item.Type, &item.Title,
-			&item.AuthorID, &item.Handle, &item.PublishedAt, &item.ReviewStatus,
+			&item.AuthorID, &item.Handle, &item.PublishedAt, &item.ReviewStatus, &item.UnpublishAt,
 			&reports, &machine, &copyright, &item.WaitingMinutes, &item.PosterKey); err != nil {
 			return nil, fmt.Errorf("admin: scan review: %w", err)
 		}

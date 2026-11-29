@@ -21,7 +21,7 @@ func NewRepository(db *pgxpool.Pool) *Repository { return &Repository{db: db} }
 // existingContentID > 0 时复用发布页已自动保存的草稿（技术规范 §6.1），
 // 不另建 content；为 0 时保持 M1 行为（票据自带空草稿）。
 func (r *Repository) CreateTicket(ctx context.Context, ownerID, existingContentID int64,
-	idemKey, objectKey, multipartUploadID, contentType string, byteSize int64, partCount int) (
+	idemKey, objectKey, multipartUploadID, contentType string, byteSize int64, partCount int, checksum string) (
 	uploadJobID, contentID int64, replay bool, err error) {
 
 	var existingKey, existingMultipart string
@@ -66,13 +66,17 @@ func (r *Repository) CreateTicket(ctx context.Context, ownerID, existingContentI
 			return 0, 0, false, fmt.Errorf("create draft content: %w", err)
 		}
 	}
+	status := "pending"
+	if multipartUploadID == "" {
+		status = "uploaded"
+	}
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO upload_jobs
 			(content_id, owner_id, idempotency_key, object_key, mime_type, byte_size,
-			 status, multipart_upload_id, part_count)
-		VALUES ($1, $2, $3, $4, $5, $6, 'pending', $7, $8) RETURNING id`,
+			 status, multipart_upload_id, part_count, checksum)
+		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) RETURNING id`,
 		contentID, ownerID, idemKey, objectKey, contentType, byteSize,
-		multipartUploadID, partCount).Scan(&uploadJobID); err != nil {
+		status, multipartUploadID, partCount, checksum).Scan(&uploadJobID); err != nil {
 		return 0, 0, false, fmt.Errorf("create upload job: %w", err)
 	}
 	if err := tx.Commit(ctx); err != nil {
@@ -88,6 +92,18 @@ func (r *Repository) FindByIdempotency(ctx context.Context, ownerID int64, idemK
 		SELECT id, content_id, object_key, multipart_upload_id, byte_size, part_count, status
 		FROM upload_jobs WHERE owner_id = $1 AND idempotency_key = $2`, ownerID, idemKey).
 		Scan(&uploadJobID, &contentID, &objectKey, &multipartID, &declaredSize, &partCount, &status)
+	if errors.Is(err, pgx.ErrNoRows) {
+		err = ErrNotFound
+	}
+	return
+}
+
+func (r *Repository) FindSource(ctx context.Context, ownerID int64, checksum string) (
+	objectKey string, byteSize int64, contentType string, err error) {
+	err = r.db.QueryRow(ctx, `
+		SELECT object_key, byte_size, content_type FROM upload_sources
+		WHERE owner_id = $1 AND checksum = $2`, ownerID, checksum).
+		Scan(&objectKey, &byteSize, &contentType)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	}
@@ -117,11 +133,11 @@ func (r *Repository) Complete(ctx context.Context, uploadJobID, ownerID, actualS
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	var status string
+	var status, checksum, objectKey, contentType string
 	err = tx.QueryRow(ctx, `
-		SELECT content_id, status FROM upload_jobs
+		SELECT content_id, status, checksum, object_key, mime_type FROM upload_jobs
 		WHERE id = $1 AND owner_id = $2 FOR UPDATE`, uploadJobID, ownerID).
-		Scan(&contentID, &status)
+		Scan(&contentID, &status, &checksum, &objectKey, &contentType)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return 0, 0, ErrNotFound
 	}
@@ -132,6 +148,15 @@ func (r *Repository) Complete(ctx context.Context, uploadJobID, ownerID, actualS
 		UPDATE upload_jobs SET status = 'uploaded', byte_size = $2, updated_at = now()
 		WHERE id = $1`, uploadJobID, actualSize); err != nil {
 		return 0, 0, err
+	}
+	if checksum != "" {
+		if _, err := tx.Exec(ctx, `
+			INSERT INTO upload_sources (owner_id, checksum, object_key, byte_size, content_type)
+			VALUES ($1, $2, $3, $4, $5)
+			ON CONFLICT (owner_id, checksum) DO NOTHING`,
+			ownerID, checksum, objectKey, actualSize, contentType); err != nil {
+			return 0, 0, fmt.Errorf("record upload source: %w", err)
+		}
 	}
 
 	err = tx.QueryRow(ctx, `

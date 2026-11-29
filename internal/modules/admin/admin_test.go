@@ -1,6 +1,9 @@
 package admin
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestValidateRemoteURLRejectsInternalRanges(t *testing.T) {
 	blocked := []string{
@@ -30,6 +33,12 @@ func TestValidateRemoteURLAllowsPublicAddress(t *testing.T) {
 	}
 	if err := ValidateRemoteURL(""); err != nil {
 		t.Fatalf("empty base URL must be allowed for API connectors, got %v", err)
+	}
+}
+
+func TestValidateRemoteURLErrorRemainsInvalidInput(t *testing.T) {
+	if err := ValidateRemoteURL("http://127.0.0.1/private"); !errors.Is(err, ErrInvalidInput) {
+		t.Fatalf("expected invalid input error, got %v", err)
 	}
 }
 

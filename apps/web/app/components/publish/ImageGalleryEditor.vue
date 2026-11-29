@@ -301,11 +301,20 @@ function onInputChange(event: Event) {
           <img :src="item.url" :alt="`第 ${index + 1} 张图片`" />
           <span v-if="index === 0" class="cover-badge">封面</span>
           <span class="order">{{ index + 1 }}</span>
-          <div v-if="item.status === 'uploading'" class="progress">
+          <div
+            v-if="item.status === 'uploading'"
+            class="progress"
+            role="progressbar"
+            :aria-label="`第 ${index + 1} 张图片上传进度`"
+            :aria-valuenow="item.progress"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            :aria-valuetext="`${item.progress}%`"
+          >
             <div :style="{ width: `${item.progress}%` }" />
           </div>
         </div>
-        <div class="card-status">
+        <div class="card-status" role="status" aria-live="polite" aria-atomic="true">
           <template v-if="item.status === 'uploading'">{{ item.progress }}% 上传中</template>
           <template v-else-if="item.status === 'error'">
             <span class="err-text" :title="item.error">上传失败</span>

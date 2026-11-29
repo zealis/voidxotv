@@ -25,12 +25,19 @@ import (
 	"github.com/yejie/voidxotv/internal/modules/notifications"
 	"github.com/yejie/voidxotv/internal/modules/spam"
 	"github.com/yejie/voidxotv/internal/modules/stats"
+	"github.com/yejie/voidxotv/internal/platform/database"
 	"github.com/yejie/voidxotv/internal/platform/httpserver"
 	"github.com/yejie/voidxotv/internal/platform/httpx"
 	"github.com/yejie/voidxotv/internal/platform/nightid"
 	"github.com/yejie/voidxotv/internal/platform/objectstore"
 	"github.com/yejie/voidxotv/internal/platform/ratelimit"
 )
+
+type interactionQuerier interface {
+	QueryRow(ctx context.Context, sql string, args ...any) pgx.Row
+	Query(ctx context.Context, sql string, args ...any) (pgx.Rows, error)
+	Exec(ctx context.Context, sql string, args ...any) (pgconn.CommandTag, error)
+}
 
 type Handler struct {
 	db       *pgxpool.Pool
@@ -186,27 +193,31 @@ func (h *Handler) setReaction(w http.ResponseWriter, r *http.Request) {
 	if !h.rate.Guard(w, r, scope, label, principal.UserID, 20, time.Minute) {
 		return
 	}
-	// 只有真正插入（而不是重复点赞）才提醒作者：开关式接口反复调用不该刷通知。
-	var inserted bool
-	if request.Value {
-		var tag pgconn.CommandTag
-		tag, err = h.db.Exec(r.Context(), `
-			INSERT INTO reactions (user_id, content_id, kind) VALUES ($1, $2, $3)
-			ON CONFLICT (user_id, content_id, kind) DO NOTHING`,
-			principal.UserID, id, request.Kind)
-		inserted = err == nil && tag.RowsAffected() > 0
-	} else {
-		_, err = h.db.Exec(r.Context(), `
-			DELETE FROM reactions WHERE user_id = $1 AND content_id = $2 AND kind = $3`,
-			principal.UserID, id, request.Kind)
-	}
+	err = database.WithTx(r.Context(), h.db, func(tx pgx.Tx) error {
+		var inserted bool
+		if request.Value {
+			var tag pgconn.CommandTag
+			tag, err = tx.Exec(r.Context(), `
+				INSERT INTO reactions (user_id, content_id, kind) VALUES ($1, $2, $3)
+				ON CONFLICT (user_id, content_id, kind) DO NOTHING`,
+				principal.UserID, id, request.Kind)
+			inserted = err == nil && tag.RowsAffected() > 0
+		} else {
+			_, err = tx.Exec(r.Context(), `
+				DELETE FROM reactions WHERE user_id = $1 AND content_id = $2 AND kind = $3`,
+				principal.UserID, id, request.Kind)
+		}
+		if err != nil {
+			return err
+		}
+		if inserted {
+			return h.notifyReaction(r.Context(), tx, id, principal, request.Kind)
+		}
+		return nil
+	})
 	if err != nil {
 		h.fail(w, r, err)
 		return
-	}
-	if inserted {
-		// 互动通知（§9.1）：失败只记日志，不影响点赞 / 收藏本身。
-		h.notifyReaction(r.Context(), id, principal, request.Kind)
 	}
 	httpserver.JSON(w, http.StatusOK, map[string]any{"kind": request.Kind, "value": request.Value})
 }
@@ -619,25 +630,33 @@ func (h *Handler) addComment(w http.ResponseWriter, r *http.Request) {
 
 	var commentID int64
 	var createdAt time.Time
-	if err := h.db.QueryRow(r.Context(), `
-		INSERT INTO comments (content_id, user_id, body, parent_id, reply_to_user_id)
-		VALUES ($1, $2, $3, NULLIF($4, 0), NULLIF($5, 0))
-		RETURNING id, created_at`, id, principal.UserID, body, parentID, replyToUser).
-		Scan(&commentID, &createdAt); err != nil {
-		h.fail(w, r, err)
-		return
-	}
-
 	// 通知里只给可读文本：把 GIF 标记换成 [GIF]，否则通知摘要会露出 [[gif:https://…]]。
 	plain := gifs.StripMarkers(body)
 	if plain == "" {
 		plain = "[GIF]"
 	}
-	h.notifyComment(r.Context(), id, principal, plain)
-	if parentID > 0 {
-		h.notifyCommentReply(r.Context(), id, principal, parentID, replyToUser, plain)
+	err = database.WithTx(r.Context(), h.db, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(r.Context(), `
+			INSERT INTO comments (content_id, user_id, body, parent_id, reply_to_user_id)
+			VALUES ($1, $2, $3, NULLIF($4, 0), NULLIF($5, 0))
+			RETURNING id, created_at`, id, principal.UserID, body, parentID, replyToUser).
+			Scan(&commentID, &createdAt); err != nil {
+			return err
+		}
+		if err := h.notifyComment(r.Context(), tx, id, principal, plain); err != nil {
+			return err
+		}
+		if parentID > 0 {
+			if err := h.notifyCommentReply(r.Context(), tx, id, principal, parentID, replyToUser, plain); err != nil {
+				return err
+			}
+		}
+		return h.notifyMentions(r.Context(), tx, id, principal, plain)
+	})
+	if err != nil {
+		h.fail(w, r, err)
+		return
 	}
-	h.notifyMentions(r.Context(), id, principal, plain)
 
 	// 作者信息此时还没进列表，单独回填一次：客户端用返回值替换乐观插入的占位条目。
 	// 认证标记也要一起回，否则刚发的评论会少一个标签、刷新后才补上。
@@ -662,16 +681,19 @@ func (h *Handler) addComment(w http.ResponseWriter, r *http.Request) {
 
 // notifyCommentReply 通知被回复人「有人回复了你的评论」。
 // 内容作者已经由 notifyComment 覆盖，回复对象是自己则不打扰。
-func (h *Handler) notifyCommentReply(ctx context.Context, contentID int64,
-	actor auth.Principal, rootID, replyToUser int64, body string) {
+func (h *Handler) notifyCommentReply(ctx context.Context, q interactionQuerier, contentID int64,
+	actor auth.Principal, rootID, replyToUser int64, body string) error {
 	if replyToUser == 0 || replyToUser == actor.UserID {
-		return
+		return nil
 	}
-	contentAuthor, title, err := h.contentOwner(ctx, contentID)
-	if err != nil || replyToUser == contentAuthor {
-		return
+	contentAuthor, title, err := h.contentOwner(ctx, q, contentID)
+	if err != nil {
+		return err
 	}
-	h.dispatch(ctx, notifications.Message{
+	if replyToUser == contentAuthor {
+		return nil
+	}
+	return h.dispatch(ctx, q, notifications.Message{
 		UserID:  replyToUser,
 		Kind:    notifications.KindInteraction,
 		ActorID: actor.UserID,
@@ -682,50 +704,53 @@ func (h *Handler) notifyCommentReply(ctx context.Context, contentID int64,
 
 // notifyMentions 给正文里 @ 到的用户发互动通知；
 // 内容作者与被回复人已由其他通知覆盖，不重复打扰。
-func (h *Handler) notifyMentions(ctx context.Context, contentID int64,
-	actor auth.Principal, body string) {
+func (h *Handler) notifyMentions(ctx context.Context, q interactionQuerier, contentID int64,
+	actor auth.Principal, body string) error {
 	handles := mentionedHandles(body)
 	if len(handles) == 0 {
-		return
+		return nil
 	}
 	// 评论里 @34 与 @000034 指向同一个人：统一补零后再查。
 	for i, handle := range handles {
 		handles[i] = nightid.Normalize(handle)
 	}
-	rows, err := h.db.Query(ctx, `
+	rows, err := q.Query(ctx, `
 		SELECT id FROM users
 		WHERE handle = ANY($1) AND status <> 'banned'`, handles)
 	if err != nil {
-		h.log.Warn("comment mentions lookup failed", "error", err)
-		return
+		return err
 	}
 	defer rows.Close()
 	mentioned := map[int64]struct{}{}
 	for rows.Next() {
 		var mentionedID int64
-		if rows.Scan(&mentionedID) == nil {
-			mentioned[mentionedID] = struct{}{}
+		if err := rows.Scan(&mentionedID); err != nil {
+			return err
 		}
+		mentioned[mentionedID] = struct{}{}
 	}
 	if err := rows.Err(); err != nil {
-		return
+		return err
 	}
-	contentAuthor, title, err := h.contentOwner(ctx, contentID)
+	contentAuthor, title, err := h.contentOwner(ctx, q, contentID)
 	if err != nil {
-		return
+		return err
 	}
 	for userID := range mentioned {
 		if userID == actor.UserID || userID == contentAuthor {
 			continue
 		}
-		h.dispatch(ctx, notifications.Message{
+		if err := h.dispatch(ctx, q, notifications.Message{
 			UserID:  userID,
 			Kind:    notifications.KindInteraction,
 			ActorID: actor.UserID,
 			Title:   fmt.Sprintf("@%s 在评论中提到了你", actor.Handle),
 			Body:    fmt.Sprintf("《%s》：%s", title, excerpt(body, 40)),
-		})
+		}); err != nil {
+			return err
+		}
 	}
+	return nil
 }
 
 // excerpt 截断正文做通知摘要。
@@ -771,16 +796,19 @@ func (h *Handler) submitReport(w http.ResponseWriter, r *http.Request) {
 
 // ── 互动通知（§9.1 互动分组）────────────────────────────────────
 
-func (h *Handler) notifyReaction(ctx context.Context, contentID int64, actor auth.Principal, kind string) {
-	authorID, title, err := h.contentOwner(ctx, contentID)
-	if err != nil || authorID == actor.UserID {
-		return
+func (h *Handler) notifyReaction(ctx context.Context, q interactionQuerier, contentID int64, actor auth.Principal, kind string) error {
+	authorID, title, err := h.contentOwner(ctx, q, contentID)
+	if err != nil {
+		return err
+	}
+	if authorID == actor.UserID {
+		return nil
 	}
 	label := "赞了你的作品"
 	if kind == "favorite" {
 		label = "收藏了你的作品"
 	}
-	h.dispatch(ctx, notifications.Message{
+	return h.dispatch(ctx, q, notifications.Message{
 		UserID:       authorID,
 		Kind:         notifications.KindInteraction,
 		ActorID:      actor.UserID,
@@ -791,12 +819,15 @@ func (h *Handler) notifyReaction(ctx context.Context, contentID int64, actor aut
 	})
 }
 
-func (h *Handler) notifyComment(ctx context.Context, contentID int64, actor auth.Principal, body string) {
-	authorID, title, err := h.contentOwner(ctx, contentID)
-	if err != nil || authorID == actor.UserID {
-		return
+func (h *Handler) notifyComment(ctx context.Context, q interactionQuerier, contentID int64, actor auth.Principal, body string) error {
+	authorID, title, err := h.contentOwner(ctx, q, contentID)
+	if err != nil {
+		return err
 	}
-	h.dispatch(ctx, notifications.Message{
+	if authorID == actor.UserID {
+		return nil
+	}
+	return h.dispatch(ctx, q, notifications.Message{
 		UserID:  authorID,
 		Kind:    notifications.KindInteraction,
 		ActorID: actor.UserID,
@@ -805,10 +836,10 @@ func (h *Handler) notifyComment(ctx context.Context, contentID int64, actor auth
 	})
 }
 
-func (h *Handler) contentOwner(ctx context.Context, contentID int64) (int64, string, error) {
+func (h *Handler) contentOwner(ctx context.Context, q interactionQuerier, contentID int64) (int64, string, error) {
 	var authorID int64
 	var title string
-	err := h.db.QueryRow(ctx,
+	err := q.QueryRow(ctx,
 		`SELECT author_id, title FROM contents WHERE id = $1`, contentID).Scan(&authorID, &title)
 	if title == "" {
 		title = "无标题作品"
@@ -816,16 +847,14 @@ func (h *Handler) contentOwner(ctx context.Context, contentID int64) (int64, str
 	return authorID, title, err
 }
 
-// dispatch 通知是尽力而为：写失败不能让用户的重度操作（点赞/评论）跟着失败。
-func (h *Handler) dispatch(ctx context.Context, msg notifications.Message) {
-	written, err := notifications.Dispatch(ctx, h.db, msg)
+func (h *Handler) dispatch(ctx context.Context, q interactionQuerier, msg notifications.Message) error {
+	written, err := notifications.Dispatch(ctx, q, msg)
 	if err != nil {
-		h.log.Warn("notification dispatch failed",
-			"error", err, "user_id", msg.UserID, "kind", msg.Kind)
-		return
+		return err
 	}
 	if !written {
 		h.log.Debug("notification suppressed by preferences",
 			"user_id", msg.UserID, "kind", msg.Kind)
 	}
+	return nil
 }

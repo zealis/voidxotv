@@ -5,12 +5,16 @@ useSeoMeta({ robots: 'noindex,nofollow' })
 // 链路：票据 → 分片 PUT(ETag) → 幂等完成 → Worker 转码 → 填写元数据 → 发布 → 播放签名。
 import { canWriteContentLabels, contentLabelPatch, type ContentLabel, type ContentLabelHydration } from '~/composables/useFeed'
 import { runIndependentSteps } from '~/utils/draftRestore'
+import { sha256File } from '~/utils/sha256'
+import { clearUploadSession, readUploadSession, writeUploadSession } from '~/utils/uploadSession'
 interface Me { user_id: number; handle: string; roles: string[] }
 interface Profile { handle: string; display_name: string; avatar_url: string }
 interface PresignedPart { part_number: number; url: string }
+interface CompletedPart { part_number: number; etag: string }
 interface Ticket {
   upload_job_id: number; content_id: number; object_key: string; upload_id: string
-  part_size: number; parts: PresignedPart[]; expires_at: string
+  part_size: number; parts: PresignedPart[]; expires_at: string; deduplicated?: boolean
+  resumed?: boolean; completed_parts?: CompletedPart[]
 }
 interface UploadStatus {
   upload_job_id: number; content_id: number; upload_status: string
@@ -183,6 +187,20 @@ const progressVisible = computed(() => {
   if (mode.value === 'video') return !!file.value || !!playback.value
   if (mode.value === 'decentralized') return false
   return galleryState.value.busy || galleryState.value.ready < galleryState.value.count
+})
+const progressValue = computed(() => {
+  if (mode.value === 'image') {
+    const total = galleryState.value.count
+    return total > 0 ? Math.round((galleryState.value.ready / total) * 100) : 0
+  }
+  return progress.value
+})
+const progressText = computed(() => {
+  if (mode.value === 'image') {
+    return `${galleryState.value.ready}/${galleryState.value.count} 张图片已就绪`
+  }
+  const total = file.value ? formatBytes(file.value.size) : '0 B'
+  return `${formatBytes(uploadedBytes.value)} / ${total} · ${progress.value}%`
 })
 const logs = ref<string[]>([])
 const errorText = ref('')
@@ -657,38 +675,92 @@ async function submit() {
   progress.value = 0
   uploadedBytes.value = 0
   try {
-    const ticketBody: Record<string, unknown> = {
-      content_type: mime,
-      byte_size: selected.size,
-      idempotency_key: crypto.randomUUID(),
+    stage.value = '计算文件指纹'
+    log('计算 SHA-256，用于重复文件秒传…')
+    let checksum = ''
+    try {
+      checksum = await sha256File(selected)
+    } catch (error) {
+      log(`文件指纹计算失败，继续普通上传：${errorMessage(error)}`)
     }
-    // 复用自动保存的草稿，避免上传票据再建一条空 content（§6.1）。
-    if (draftId.value) ticketBody.content_id = draftId.value
-    stage.value = '创建上传票据'
-    log('创建幂等上传票据…')
-    const ticket = await api<Ticket>('/api/v1/uploads', {
-      method: 'POST',
-      body: ticketBody,
-    })
+    let ticket: Ticket | null = null
+    if (checksum && typeof sessionStorage !== 'undefined') {
+      const saved = readUploadSession(sessionStorage, checksum, selected)
+      if (saved && saved.contentId === draftId.value) {
+        stage.value = '恢复上传会话'
+        log(`发现未完成上传 #${saved.uploadJobId}，正在读取已上传分片…`)
+        try {
+          ticket = await api<Ticket>(`/api/v1/uploads/${saved.uploadJobId}/resume`, { method: 'POST' })
+          log(`已恢复 ${ticket.completed_parts?.length || 0} 个分片，只上传缺失部分`)
+        } catch {
+          clearUploadSession(sessionStorage, checksum)
+          ticket = null
+        }
+      }
+    }
+    if (!ticket) {
+      const ticketBody: Record<string, unknown> = {
+        content_type: mime,
+        byte_size: selected.size,
+        idempotency_key: crypto.randomUUID(),
+      }
+      if (checksum) ticketBody.checksum = checksum
+      // 复用自动保存的草稿，避免上传票据再建一条空 content（§6.1）。
+      if (draftId.value) ticketBody.content_id = draftId.value
+      stage.value = '创建上传票据'
+      log('创建幂等上传票据…')
+      ticket = await api<Ticket>('/api/v1/uploads', {
+        method: 'POST',
+        body: ticketBody,
+      })
+    }
     log(`票据 #${ticket.upload_job_id} · ${ticket.parts.length} 个分片 · 每片 8 MiB`)
+    if (!ticket.deduplicated && checksum && typeof sessionStorage !== 'undefined') {
+      writeUploadSession(sessionStorage, checksum, selected, {
+        uploadJobId: ticket.upload_job_id,
+        contentId: ticket.content_id,
+      })
+    }
 
-    const parts: { part_number: number; etag: string }[] = []
-    for (const part of ticket.parts) {
-      stage.value = `上传分片 ${part.part_number}/${ticket.parts.length}`
-      const start = (part.part_number - 1) * ticket.part_size
-      const end = Math.min(start + ticket.part_size, selected.size)
-      const chunk = await selected.slice(start, end).arrayBuffer()
-      const response = await fetch(part.url, { method: 'PUT', body: chunk })
-      if (!response.ok) {
-        throw new Error(`分片 ${part.part_number} 上传失败：HTTP ${response.status}`)
+    const parts: CompletedPart[] = [...(ticket.completed_parts || [])]
+    const completed = new Set(parts.map((part) => part.part_number))
+    const partBytes = (partNumber: number) => Math.max(0, Math.min(
+      ticket!.part_size,
+      selected.size - (partNumber - 1) * ticket!.part_size,
+    ))
+    uploadedBytes.value = parts.reduce((total, part) => total + partBytes(part.part_number), 0)
+    progress.value = Math.round((uploadedBytes.value / selected.size) * 100)
+    if (ticket.deduplicated) {
+      stage.value = '已命中重复文件，跳过上传'
+      log('服务端已有同一文件，复用源对象')
+      uploadedBytes.value = selected.size
+      progress.value = 100
+    } else {
+      for (const part of ticket.parts) {
+        if (completed.has(part.part_number)) continue
+        stage.value = `上传分片 ${part.part_number}/${ticket.parts.length}`
+        const start = (part.part_number - 1) * ticket.part_size
+        const end = Math.min(start + ticket.part_size, selected.size)
+        const chunk = await selected.slice(start, end).arrayBuffer()
+        const response = await fetch(part.url, { method: 'PUT', body: chunk })
+        if (!response.ok) {
+          throw new Error(`分片 ${part.part_number} 上传失败：HTTP ${response.status}`)
+        }
+        const etag = response.headers.get('ETag')
+        if (!etag) {
+          throw new Error(`分片 ${part.part_number} 未返回 ETag（检查对象存储 CORS 暴露头）`)
+        }
+        parts.push({ part_number: part.part_number, etag })
+        completed.add(part.part_number)
+        uploadedBytes.value = end
+        progress.value = Math.round((end / selected.size) * 100)
+        if (checksum && typeof sessionStorage !== 'undefined') {
+          writeUploadSession(sessionStorage, checksum, selected, {
+            uploadJobId: ticket.upload_job_id,
+            contentId: ticket.content_id,
+          })
+        }
       }
-      const etag = response.headers.get('ETag')
-      if (!etag) {
-        throw new Error(`分片 ${part.part_number} 未返回 ETag（检查对象存储 CORS 暴露头）`)
-      }
-      parts.push({ part_number: part.part_number, etag })
-      uploadedBytes.value = end
-      progress.value = Math.round((end / selected.size) * 100)
     }
 
     stage.value = '提交转码任务'
@@ -696,6 +768,7 @@ async function submit() {
     await api<{ transcode_job_id: number }>(`/api/v1/uploads/${ticket.upload_job_id}/complete`, {
       method: 'POST', body: { parts },
     })
+    if (checksum && typeof sessionStorage !== 'undefined') clearUploadSession(sessionStorage, checksum)
     log('任务已入队（PostgreSQL 为事实源，Redis Stream 仅唤醒）')
 
     await waitForTranscode(ticket.upload_job_id)
@@ -946,11 +1019,19 @@ async function signOut() {
 
         <!-- 「2 · 处理进度」只在真有上传动作时出现：视频选了文件 / 图集有图在上传，
              或发布完成（结果块挂在这节里，发布后必须保持可见）。 -->
-        <section v-if="progressVisible" class="progress-area" aria-label="上传与处理状态">
-          <h2>2 · 处理进度</h2>
-          <div class="stage"><span class="pulse" :class="{ done: published }" />{{ stage }}</div>
-          <div class="bar"><div :style="{ width: `${progress}%` }" /></div>
-          <p class="counter">{{ mode === 'image' ? `${galleryState.ready}/${galleryState.count} 张图片已就绪` : `${formatBytes(uploadedBytes)} / ${file ? formatBytes(file.size) : '0 B'} · ${progress}%` }}</p>
+        <section v-if="progressVisible" class="progress-area" aria-labelledby="publish-progress-title">
+          <h2 id="publish-progress-title">2 · 处理进度</h2>
+          <div class="stage" role="status" aria-live="polite" aria-atomic="true"><span class="pulse" :class="{ done: published }" />{{ stage }}</div>
+          <div
+            class="bar"
+            role="progressbar"
+            aria-label="上传与处理进度"
+            :aria-valuenow="progressValue"
+            aria-valuemin="0"
+            aria-valuemax="100"
+            :aria-valuetext="progressText"
+          ><div :style="{ width: `${progressValue}%` }" /></div>
+          <p class="counter" aria-hidden="true">{{ progressText }}</p>
 
           <div v-if="published && mode === 'decentralized'" class="result ok">
             <h3>在线地址作品发布完成</h3>

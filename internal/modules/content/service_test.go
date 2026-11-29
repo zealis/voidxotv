@@ -77,6 +77,37 @@ func TestNormalizePOI(t *testing.T) {
 	}
 }
 
+func TestNormalizeExternalDirectRejectsUnsafeURLs(t *testing.T) {
+	blocked := []string{
+		"http://127.0.0.1/video.mp4",
+		"http://localhost/video.mp4",
+		"http://10.0.0.8/video.mp4",
+		"http://192.168.1.10/video.mp4",
+		"http://172.16.5.4/video.mp4",
+		"http://169.254.169.254/latest/meta-data/",
+		"http://100.100.100.200/latest/meta-data/",
+		"http://[::1]/video.mp4",
+		"http://user:pass@1.1.1.1/video.mp4",
+	}
+	for _, raw := range blocked {
+		t.Run(raw, func(t *testing.T) {
+			input := CreateDraftInput{Origin: "external_direct", Type: "video", SourceURL: raw}
+			if err := normalizeExternalDirect(&input); !errors.Is(err, ErrInvalidInput) {
+				t.Fatalf("expected unsafe URL to be rejected, got %v", err)
+			}
+		})
+	}
+}
+
+func TestNormalizeExternalDirectAllowsPublicURL(t *testing.T) {
+	input := CreateDraftInput{
+		Origin: "external_direct", Type: "video", SourceURL: "https://1.1.1.1/video.mp4",
+	}
+	if err := normalizeExternalDirect(&input); err != nil {
+		t.Fatalf("public URL rejected: %v", err)
+	}
+}
+
 func withVisibility(content Content, visibility string) Content {
 	content.Visibility = visibility
 	return content

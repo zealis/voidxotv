@@ -14,9 +14,15 @@ import (
 	"github.com/yejie/voidxotv/internal/modules/auth"
 	"github.com/yejie/voidxotv/internal/modules/spam"
 	"github.com/yejie/voidxotv/internal/platform/httpserver"
-	"github.com/yejie/voidxotv/internal/platform/objectstore"
 	"github.com/yejie/voidxotv/internal/platform/ratelimit"
 )
+
+type ContentImageStore interface {
+	PutBytes(ctx context.Context, key string, data []byte, contentType, cacheControl string) error
+	Remove(ctx context.Context, key string) error
+	MediaURL(ctx context.Context, key string) (string, error)
+	PresignDownload(ctx context.Context, key, filename string, ttl time.Duration) (string, error)
+}
 
 // Handler exposes content endpoints; write operations require both auth and CSRF.
 type Handler struct {
@@ -24,7 +30,7 @@ type Handler struct {
 	auth *auth.Handler
 	log  *slog.Logger
 	// 图集上传需要对象存储；S3 在 cmd/api 里是可选启动的，由 SetImageStore 注入。
-	imageStore  *objectstore.Store
+	imageStore  ContentImageStore
 	imageBucket string
 	// rate 是写接口限流（上传 / 图集图片 / 封面），未注入时不限制。
 	rate *ratelimit.Limiter

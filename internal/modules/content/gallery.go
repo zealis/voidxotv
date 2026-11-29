@@ -11,16 +11,13 @@
 package content
 
 import (
-	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"errors"
 	"fmt"
-	"image"
-	_ "image/gif"
-	_ "image/jpeg"
-	_ "image/png"
 	"io"
 	"net/http"
 	"path/filepath"
@@ -32,9 +29,9 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/yejie/voidxotv/internal/modules/auth"
+	"github.com/yejie/voidxotv/internal/platform/database"
 	"github.com/yejie/voidxotv/internal/platform/httpserver"
 	"github.com/yejie/voidxotv/internal/platform/imageproc"
-	"github.com/yejie/voidxotv/internal/platform/objectstore"
 )
 
 const (
@@ -55,7 +52,7 @@ var (
 	ErrGallerySize  = fmt.Errorf("图集需要 %d–%d 张图片", minGalleryImages, maxGalleryImages)
 	ErrGalleryLimit = fmt.Errorf("图集最多 %d 张图片", maxGalleryImages)
 	ErrGalleryType  = errors.New("该作品不是图集草稿，不能管理图片")
-	ErrBadImage     = errors.New("图片格式不支持、内容不是图片或超过 8 MiB")
+	ErrBadImage     = errors.New("图片格式不支持、内容损坏或超过大小/像素限制")
 	ErrGalleryOrder = errors.New("排序列表必须与当前图集图片完全一致")
 	ErrGalleryAsset = errors.New("图片不存在")
 	ErrStorageDown  = errors.New("对象存储暂不可用，无法上传图片")
@@ -79,7 +76,7 @@ type galleryQuerier interface {
 
 // SetImageStore 由 cmd/api 在对象存储可用时注入。S3 是可选启动的，
 // 未注入时图集上传返回明确的 503，不影响其余接口。
-func (h *Handler) SetImageStore(store *objectstore.Store, bucket string) {
+func (h *Handler) SetImageStore(store ContentImageStore, bucket string) {
 	h.imageStore, h.imageBucket = store, bucket
 }
 
@@ -159,6 +156,24 @@ func (h *Handler) galleryItems(ctx context.Context, q galleryQuerier, contentID 
 	return items, rows.Err()
 }
 
+func decodeGalleryImage(data []byte) (string, string, int, int, error) {
+	probe := data
+	if len(probe) > 512 {
+		probe = probe[:512]
+	}
+	mime := http.DetectContentType(probe)
+	ext, allowed := allowedImageTypes[mime]
+	if !allowed {
+		return "", "", 0, 0, ErrBadImage
+	}
+	decoded, ok := imageproc.Decode(data)
+	if !ok {
+		return "", "", 0, 0, ErrBadImage
+	}
+	bounds := decoded.Bounds()
+	return mime, ext, bounds.Dx(), bounds.Dy(), nil
+}
+
 func galleryKey(userID, contentID int64, ext string) (string, error) {
 	buf := make([]byte, 16)
 	if _, err := rand.Read(buf); err != nil {
@@ -211,21 +226,70 @@ func (h *Handler) uploadImage(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, ErrBadImage)
 		return
 	}
-	probe := data
-	if len(probe) > 512 {
-		probe = probe[:512]
-	}
-	mime := http.DetectContentType(probe)
-	ext, allowed := allowedImageTypes[mime]
-	if !allowed {
-		h.writeError(w, r, ErrBadImage)
+	mime, ext, width, height, err := decodeGalleryImage(data)
+	if err != nil {
+		h.writeError(w, r, err)
 		return
 	}
-	// 尽力记录原始尺寸；webp 等标准库未注册的解码器会失败，留 NULL 即可。
-	var width, height *int
-	if cfg, _, err := image.DecodeConfig(bytes.NewReader(data)); err == nil {
-		w, hh := cfg.Width, cfg.Height
-		width, height = &w, &hh
+
+	checksum := sha256.Sum256(data)
+	checksumHex := hex.EncodeToString(checksum[:])
+	ctx := r.Context()
+	tx, err := h.svc.repo.db.Begin(ctx)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	state, slug, err := lockGallery(ctx, tx, id, principal.UserID, true)
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	var existingID int64
+	err = tx.QueryRow(ctx, `
+		SELECT m.id
+		FROM media_assets m
+		JOIN storage_objects s ON s.media_asset_id = m.id
+		WHERE m.content_id = $1 AND m.kind = 'image'
+		  AND s.role = 'original' AND s.checksum = $2
+		ORDER BY m.position, m.id
+		LIMIT 1`, id, checksumHex).Scan(&existingID)
+	if err == nil {
+		items, err := h.galleryItems(ctx, tx, id)
+		if err != nil {
+			h.writeError(w, r, err)
+			return
+		}
+		if err := tx.Commit(ctx); err != nil {
+			h.writeError(w, r, err)
+			return
+		}
+		var created GalleryItem
+		for _, item := range items {
+			if item.ID == existingID {
+				created = item
+				break
+			}
+		}
+		httpserver.JSON(w, http.StatusOK, map[string]any{"item": created, "items": items})
+		return
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		h.writeError(w, r, err)
+		return
+	}
+	var count, position int
+	if err := tx.QueryRow(ctx, `
+		SELECT count(*), COALESCE(MAX(position), -1) + 1
+		FROM media_assets WHERE content_id = $1 AND kind = 'image'`, id).
+		Scan(&count, &position); err != nil {
+		h.writeError(w, r, err)
+		return
+	}
+	if count >= maxGalleryImages {
+		h.writeError(w, r, ErrGalleryLimit)
+		return
 	}
 
 	key, err := galleryKey(principal.UserID, id, ext)
@@ -233,7 +297,6 @@ func (h *Handler) uploadImage(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, err)
 		return
 	}
-	ctx := r.Context()
 	if err := h.imageStore.PutBytes(ctx, key, data, mime,
 		"public, max-age=31536000, immutable"); err != nil {
 		h.log.Error("gallery put failed", "error", err, "key", key)
@@ -242,7 +305,7 @@ func (h *Handler) uploadImage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 默认展示用压缩 WebP；原图始终单独保留，只有「下载原图」才读它。
-	// 转码失败（损坏图 / 不支持的编码）时回退到原图展示，不让上传失败。
+	// 解码与像素上限已在写入前强制校验；展示图编码失败时才回退原图。
 	displayKey := ""
 	var displayBytes []byte
 	if display, ok := imageproc.MakeDisplay(data); ok {
@@ -262,46 +325,19 @@ func (h *Handler) uploadImage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	tx, err := h.svc.repo.db.Begin(ctx)
-	if err != nil {
-		removeObjects()
-		h.writeError(w, r, err)
-		return
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	state, slug, err := lockGallery(ctx, tx, id, principal.UserID, true)
-	if err != nil {
-		removeObjects()
-		h.writeError(w, r, err)
-		return
-	}
-	var count, position int
-	if err := tx.QueryRow(ctx, `
-		SELECT count(*), COALESCE(MAX(position), -1) + 1
-		FROM media_assets WHERE content_id = $1 AND kind = 'image'`, id).
-		Scan(&count, &position); err != nil {
-		removeObjects()
-		h.writeError(w, r, err)
-		return
-	}
-	if count >= maxGalleryImages {
-		removeObjects()
-		h.writeError(w, r, ErrGalleryLimit)
-		return
-	}
 	var assetID int64
 	if err := tx.QueryRow(ctx, `
 		INSERT INTO media_assets
 		    (content_id, kind, position, mime_type, byte_size, width, height, processing_status)
 		VALUES ($1, 'image', $2, $3, $4, $5, $6, 'ready') RETURNING id`,
-		id, position, mime, len(data), width, height).Scan(&assetID); err != nil {
+		id, position, mime, len(data), &width, &height).Scan(&assetID); err != nil {
 		removeObjects()
 		h.writeError(w, r, err)
 		return
 	}
 	if _, err := tx.Exec(ctx, `
-		INSERT INTO storage_objects (media_asset_id, driver, bucket, object_key, byte_size, role)
-		VALUES ($1, 's3', $2, $3, $4, 'original')`, assetID, h.imageBucket, key, len(data)); err != nil {
+		INSERT INTO storage_objects (media_asset_id, driver, bucket, object_key, byte_size, role, checksum)
+		VALUES ($1, 's3', $2, $3, $4, 'original', $5)`, assetID, h.imageBucket, key, len(data), checksumHex); err != nil {
 		removeObjects()
 		h.writeError(w, r, err)
 		return
@@ -322,21 +358,17 @@ func (h *Handler) uploadImage(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, err)
 		return
 	}
+	if state == "published" {
+		if err := enqueueContentUpdate(ctx, tx, id, slug); err != nil {
+			removeObjects()
+			h.writeError(w, r, err)
+			return
+		}
+	}
 	if err := tx.Commit(ctx); err != nil {
 		removeObjects()
 		h.writeError(w, r, err)
 		return
-	}
-	// 已发布图集新增图片：页面内容变了，触发预渲染页再验证（与排序同口径，§7.5）。
-	if state == "published" {
-		if _, err := h.svc.repo.db.Exec(ctx, `
-			INSERT INTO outbox_events (event_key, event_type, payload)
-			VALUES ($1, 'content.updated',
-			  jsonb_build_object('content_id', $2::bigint, 'slug', $3::text))
-			ON CONFLICT (event_key) DO NOTHING`,
-			fmt.Sprintf("content.updated:%d:%d", id, time.Now().UnixNano()), id, slug); err != nil {
-			h.log.Warn("gallery upload: content.updated failed", "error", err)
-		}
 	}
 	var created GalleryItem
 	for _, item := range items {
@@ -470,12 +502,7 @@ func (h *Handler) reorderImages(w http.ResponseWriter, r *http.Request) {
 	// 已发布作品的首图就是封面：顺序变了等于封面变了，必须触发页面再验证（§7.5）。
 	// 定时作品还没有公开页面，不需要事件。
 	if state == "published" {
-		if _, err := tx.Exec(ctx, `
-			INSERT INTO outbox_events (event_key, event_type, payload)
-			VALUES ($1, 'content.updated',
-			  jsonb_build_object('content_id', $2::bigint, 'slug', $3::text))
-			ON CONFLICT (event_key) DO NOTHING`,
-			fmt.Sprintf("content.updated:%d:%d", id, time.Now().UnixNano()), id, slug); err != nil {
+		if err := enqueueContentUpdate(ctx, tx, id, slug); err != nil {
 			h.writeError(w, r, err)
 			return
 		}
@@ -504,103 +531,16 @@ func (h *Handler) removeImage(w http.ResponseWriter, r *http.Request) {
 	}
 	principal, _ := auth.PrincipalFromContext(r.Context())
 	ctx := r.Context()
-	tx, err := h.svc.repo.db.Begin(ctx)
+	var objects []storedGalleryObject
+	var items []GalleryItem
+	err = database.WithTx(ctx, h.svc.repo.db, func(tx pgx.Tx) error {
+		var err error
+		_, _, objects, items, err = h.removeGalleryImageTx(ctx, tx, id, assetID, principal.UserID)
+		return err
+	})
 	if err != nil {
 		h.writeError(w, r, err)
 		return
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	state, slug, err := lockGallery(ctx, tx, id, principal.UserID, true)
-	if err != nil {
-		h.writeError(w, r, err)
-		return
-	}
-	// 先确认这张图属于该作品，再取它所有变体（原图 + 展示图）的 key。
-	var exists bool
-	if err := tx.QueryRow(ctx, `
-		SELECT EXISTS (SELECT 1 FROM media_assets
-		WHERE id = $1 AND content_id = $2 AND kind = 'image')`, assetID, id).Scan(&exists); err != nil {
-		h.writeError(w, r, err)
-		return
-	}
-	if !exists {
-		h.writeError(w, r, ErrGalleryAsset)
-		return
-	}
-	rows, err := tx.Query(ctx, `
-		SELECT COALESCE(driver, ''), COALESCE(object_key, '')
-		FROM storage_objects WHERE media_asset_id = $1`, assetID)
-	if err != nil {
-		h.writeError(w, r, err)
-		return
-	}
-	type storedObject struct {
-		driver string
-		key    string
-	}
-	var objects []storedObject
-	for rows.Next() {
-		var object storedObject
-		if err := rows.Scan(&object.driver, &object.key); err != nil {
-			rows.Close()
-			h.writeError(w, r, err)
-			return
-		}
-		objects = append(objects, object)
-	}
-	if err := rows.Err(); err != nil {
-		rows.Close()
-		h.writeError(w, r, err)
-		return
-	}
-	rows.Close()
-	var count int
-	if err := tx.QueryRow(ctx, `
-		SELECT count(*) FROM media_assets WHERE content_id = $1 AND kind = 'image'`, id).
-		Scan(&count); err != nil {
-		h.writeError(w, r, err)
-		return
-	}
-	// 已发布 / 定时图集至少保留 2 张（§3.2：2–18 张）；草稿在发布时校验，允许临时 1 张。
-	if state != "draft" && count <= minGalleryImages {
-		h.writeError(w, r, fmt.Errorf("%w：已发布图集至少保留 %d 张", ErrGallerySize, minGalleryImages))
-		return
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM storage_objects WHERE media_asset_id = $1`, assetID); err != nil {
-		h.writeError(w, r, err)
-		return
-	}
-	if _, err := tx.Exec(ctx, `DELETE FROM media_assets WHERE id = $1`, assetID); err != nil {
-		h.writeError(w, r, err)
-		return
-	}
-	if _, err := tx.Exec(ctx, `
-		UPDATE media_assets m SET position = ordered.pos
-		FROM (SELECT id, row_number() OVER (ORDER BY position, id) - 1 AS pos
-		      FROM media_assets WHERE content_id = $1 AND kind = 'image') AS ordered
-		WHERE m.id = ordered.id`, id); err != nil {
-		h.writeError(w, r, err)
-		return
-	}
-	items, err := h.galleryItems(ctx, tx, id)
-	if err != nil {
-		h.writeError(w, r, err)
-		return
-	}
-	if err := tx.Commit(ctx); err != nil {
-		h.writeError(w, r, err)
-		return
-	}
-	// 已发布图集删图：内容与封面都可能变化，触发页面再验证（§7.5）。
-	if state == "published" {
-		if _, err := h.svc.repo.db.Exec(ctx, `
-			INSERT INTO outbox_events (event_key, event_type, payload)
-			VALUES ($1, 'content.updated',
-			  jsonb_build_object('content_id', $2::bigint, 'slug', $3::text))
-			ON CONFLICT (event_key) DO NOTHING`,
-			fmt.Sprintf("content.updated:%d:%d", id, time.Now().UnixNano()), id, slug); err != nil {
-			h.log.Warn("gallery remove: content.updated failed", "error", err)
-		}
 	}
 	// DB 已提交，对象存储清理失败不回滚业务结果（孤儿对象由生命周期规则回收）。
 	if h.imageStore != nil {
@@ -614,6 +554,81 @@ func (h *Handler) removeImage(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	respondItems(w, items)
+}
+
+type storedGalleryObject struct {
+	driver string
+	key    string
+}
+
+func (h *Handler) removeGalleryImageTx(ctx context.Context, tx pgx.Tx, id, assetID, userID int64) (string, string, []storedGalleryObject, []GalleryItem, error) {
+	state, slug, err := lockGallery(ctx, tx, id, userID, true)
+	if err != nil {
+		return "", "", nil, nil, err
+	}
+	// 先确认这张图属于该作品，再取它所有变体（原图 + 展示图）的 key。
+	var exists bool
+	if err := tx.QueryRow(ctx, `
+		SELECT EXISTS (SELECT 1 FROM media_assets
+		WHERE id = $1 AND content_id = $2 AND kind = 'image')`, assetID, id).Scan(&exists); err != nil {
+		return "", "", nil, nil, err
+	}
+	if !exists {
+		return "", "", nil, nil, ErrGalleryAsset
+	}
+	rows, err := tx.Query(ctx, `
+		SELECT COALESCE(driver, ''), COALESCE(object_key, '')
+		FROM storage_objects WHERE media_asset_id = $1`, assetID)
+	if err != nil {
+		return "", "", nil, nil, err
+	}
+	var objects []storedGalleryObject
+	for rows.Next() {
+		var object storedGalleryObject
+		if err := rows.Scan(&object.driver, &object.key); err != nil {
+			rows.Close()
+			return "", "", nil, nil, err
+		}
+		objects = append(objects, object)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return "", "", nil, nil, err
+	}
+	rows.Close()
+	var count int
+	if err := tx.QueryRow(ctx, `
+		SELECT count(*) FROM media_assets WHERE content_id = $1 AND kind = 'image'`, id).
+		Scan(&count); err != nil {
+		return "", "", nil, nil, err
+	}
+	// 已发布 / 定时图集至少保留 2 张（§3.2：2–18 张）；草稿在发布时校验，允许临时 1 张。
+	if state != "draft" && count <= minGalleryImages {
+		return "", "", nil, nil, fmt.Errorf("%w：已发布图集至少保留 %d 张", ErrGallerySize, minGalleryImages)
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM storage_objects WHERE media_asset_id = $1`, assetID); err != nil {
+		return "", "", nil, nil, err
+	}
+	if _, err := tx.Exec(ctx, `DELETE FROM media_assets WHERE id = $1`, assetID); err != nil {
+		return "", "", nil, nil, err
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE media_assets m SET position = ordered.pos
+		FROM (SELECT id, row_number() OVER (ORDER BY position, id) - 1 AS pos
+		      FROM media_assets WHERE content_id = $1 AND kind = 'image') AS ordered
+		WHERE m.id = ordered.id`, id); err != nil {
+		return "", "", nil, nil, err
+	}
+	items, err := h.galleryItems(ctx, tx, id)
+	if err != nil {
+		return "", "", nil, nil, err
+	}
+	if state == "published" {
+		if err := enqueueContentUpdate(ctx, tx, id, slug); err != nil {
+			return "", "", nil, nil, err
+		}
+	}
+	return state, slug, objects, items, nil
 }
 
 // downloadImage 返回公开图集第 index 张的原图下载地址。

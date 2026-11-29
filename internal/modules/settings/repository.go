@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/yejie/voidxotv/internal/platform/database"
 )
 
 type Repository struct {
@@ -105,6 +106,42 @@ func (r *Repository) UpdateProfile(ctx context.Context, userID int64, displayNam
 		return Profile{}, fmt.Errorf("settings: update profile: %w", err)
 	}
 	return profile, nil
+}
+
+func (r *Repository) UpdateProfileAndBackgroundPreset(ctx context.Context, userID int64,
+	displayName, bio *string, preset int) (string, Profile, error) {
+	var oldKey string
+	var profile Profile
+	err := database.WithTx(ctx, r.db, func(tx pgx.Tx) error {
+		if err := tx.QueryRow(ctx, `
+			SELECT COALESCE(background_key, '') FROM users WHERE id = $1 FOR UPDATE`, userID).Scan(&oldKey); err != nil {
+			return fmt.Errorf("settings: lock profile background: %w", err)
+		}
+		if err := tx.QueryRow(ctx, `
+			UPDATE users
+			SET display_name = COALESCE($2::text, display_name),
+			    bio = COALESCE($3::text, bio),
+			    background_key = '',
+			    background_preset = $4,
+			    updated_at = now()
+			WHERE id = $1
+			RETURNING handle, display_name, bio, email, COALESCE(avatar_key, ''), role = 'creator', created_at,
+			          background_preset, COALESCE(background_key, '')`,
+			userID, displayName, bio, preset).Scan(
+			&profile.Handle, &profile.DisplayName, &profile.Bio, &profile.Email,
+			&profile.AvatarKey, &profile.VerifiedCreator, &profile.CreatedAt,
+			&profile.BackgroundPreset, &profile.BackgroundKey); err != nil {
+			return fmt.Errorf("settings: update profile and background: %w", err)
+		}
+		if oldKey != "" {
+			return enqueueImageDelete(ctx, tx, oldKey)
+		}
+		return nil
+	})
+	if err != nil {
+		return "", Profile{}, err
+	}
+	return oldKey, profile, nil
 }
 
 // SwapAvatarKey 原子替换头像键并返回旧键。行锁让并发上传串行化，

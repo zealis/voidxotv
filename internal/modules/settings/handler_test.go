@@ -248,6 +248,55 @@ func TestImageBackgroundPresetRemovesOldObject(t *testing.T) {
 	}
 }
 
+func TestImageProfileAndBackgroundPresetRollbackTogether(t *testing.T) {
+	db, handler, store, userID := newImageTestHandler(t)
+	oldKey := fmt.Sprintf("backgrounds/profile-%d.webp", time.Now().UnixNano())
+	seedImageKey(t, db, userID, "background_key", oldKey)
+	if _, err := db.Exec(context.Background(), `
+		UPDATE users SET display_name='旧昵称', bio='旧简介', background_preset=1 WHERE id=$1`, userID); err != nil {
+		t.Fatal(err)
+	}
+	store.objects[oldKey] = []byte("old")
+	triggerName := fmt.Sprintf("fail_profile_background_%d", userID)
+	functionName := fmt.Sprintf("fail_profile_background_%d", userID)
+	if _, err := db.Exec(context.Background(), fmt.Sprintf(`
+		CREATE FUNCTION %s() RETURNS trigger AS $$
+		BEGIN
+			IF NEW.id = '%d' AND NEW.background_preset = 2 AND NEW.display_name = '新昵称' THEN
+				RAISE EXCEPTION 'forced background preset failure';
+			END IF;
+			RETURN NEW;
+		END;
+		$$ LANGUAGE plpgsql`, functionName, userID)); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_, _ = db.Exec(context.Background(), fmt.Sprintf(`DROP TRIGGER IF EXISTS %s ON users`, triggerName))
+		_, _ = db.Exec(context.Background(), fmt.Sprintf(`DROP FUNCTION IF EXISTS %s()`, functionName))
+	})
+	if _, err := db.Exec(context.Background(), fmt.Sprintf(`
+		CREATE TRIGGER %s BEFORE UPDATE ON users
+		FOR EACH ROW EXECUTE FUNCTION %s()`, triggerName, functionName)); err != nil {
+		t.Fatal(err)
+	}
+
+	recorder := httptest.NewRecorder()
+	handler.patchProfile(recorder, profilePatchRequest(t, userID, `{"display_name":"新昵称","bio":"新简介","background_preset":2}`))
+	if recorder.Code < 400 {
+		t.Fatalf("status=%d body=%s", recorder.Code, recorder.Body.String())
+	}
+	var displayName, bio, backgroundKey string
+	var preset int
+	if err := db.QueryRow(context.Background(), `
+		SELECT display_name, bio, COALESCE(background_key,''), background_preset FROM users WHERE id=$1`, userID).
+		Scan(&displayName, &bio, &backgroundKey, &preset); err != nil {
+		t.Fatal(err)
+	}
+	if displayName != "旧昵称" || bio != "旧简介" || backgroundKey != oldKey || preset != 1 {
+		t.Fatalf("partial commit: name=%q bio=%q background=%q preset=%d", displayName, bio, backgroundKey, preset)
+	}
+}
+
 func TestImageBackgroundDeleteRemovesOldObject(t *testing.T) {
 	db, handler, store, userID := newImageTestHandler(t)
 	oldKey := "backgrounds/old.webp"
@@ -442,6 +491,36 @@ func TestImageCleanupRunnerDefersFailedDelete(t *testing.T) {
 	}
 	if status != "pending" || attempts != 1 || !nextAttempt.After(time.Now()) {
 		t.Fatalf("status=%q attempts=%d next=%v", status, attempts, nextAttempt)
+	}
+}
+
+func TestImageCleanupRunnerDeletesMediaCover(t *testing.T) {
+	db, _, store, _ := newImageTestHandler(t)
+	key := fmt.Sprintf("media/%d/v1/poster-%d.webp", time.Now().UnixNano(), time.Now().UnixNano())
+	t.Cleanup(func() {
+		_, _ = db.Exec(context.Background(), `DELETE FROM outbox_events WHERE event_key=$1`, "image-delete:"+key)
+	})
+	store.objects[key] = []byte("old cover")
+	if _, err := db.Exec(context.Background(), `
+		INSERT INTO outbox_events (event_key,event_type,payload)
+		VALUES ($1,'image.delete',jsonb_build_object('key',$2::text))`, "image-delete:"+key, key); err != nil {
+		t.Fatal(err)
+	}
+	runner := NewCleanupRunner(db, store, 3, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	worked, err := runner.RunOnce(context.Background())
+	if err != nil || !worked {
+		t.Fatalf("cleanup runner worked=%v err=%v", worked, err)
+	}
+	if store.has(key) {
+		t.Fatal("worker did not remove stale media cover")
+	}
+	var status string
+	if err := db.QueryRow(context.Background(), `
+		SELECT status FROM outbox_events WHERE event_key=$1`, "image-delete:"+key).Scan(&status); err != nil {
+		t.Fatal(err)
+	}
+	if status != "done" {
+		t.Fatalf("cleanup event status=%q", status)
 	}
 }
 

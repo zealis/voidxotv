@@ -148,6 +148,14 @@ func (s *Store) PresignPart(ctx context.Context, key, uploadID string, part int)
 	return signed.String(), nil
 }
 
+func (s *Store) ListParts(ctx context.Context, key, uploadID string) ([]minio.ObjectPart, error) {
+	result, err := s.core.ListObjectParts(ctx, s.bucket, key, uploadID, 0, 1000)
+	if err != nil {
+		return nil, fmt.Errorf("objectstore: list parts: %w", err)
+	}
+	return result.ObjectParts, nil
+}
+
 func (s *Store) CompleteMultipart(ctx context.Context, key, uploadID string, parts []minio.CompletePart) error {
 	if len(parts) == 0 {
 		return fmt.Errorf("objectstore: no parts to complete")

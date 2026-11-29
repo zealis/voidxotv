@@ -8,12 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	pathpkg "path"
 	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/yejie/voidxotv/internal/platform/objectstore"
+	"github.com/yejie/voidxotv/internal/platform/remoteurl"
 )
 
 var ErrNotFound = errors.New("seo: content not indexable")
@@ -57,13 +59,56 @@ type rawRow struct {
 	publishedAt  time.Time
 	durationMS   int64
 	manifestText string
+	origin       string
+	sourceURL    string
+}
+
+type manifestFile struct {
+	Key string `json:"key"`
+}
+
+func manifestThumbnail(files []manifestFile) string {
+	var custom, legacy, fallback string
+	for _, file := range files {
+		base := pathpkg.Base(file.Key)
+		switch {
+		case strings.HasPrefix(base, "poster-"):
+			custom = file.Key
+		case base == "poster.webp":
+			if legacy == "" {
+				legacy = file.Key
+			}
+		case strings.HasPrefix(base, "cover-"):
+			if fallback == "" {
+				fallback = file.Key
+			}
+		}
+	}
+	if custom != "" {
+		return custom
+	}
+	if legacy != "" {
+		return legacy
+	}
+	return fallback
+}
+
+func externalContentURL(origin, sourceURL string) string {
+	if origin != "external_direct" || sourceURL == "" {
+		return ""
+	}
+	if err := remoteurl.ValidatePublic(sourceURL); err != nil {
+		return ""
+	}
+	return sourceURL
 }
 
 const selectColumns = `
 	c.id, c.slug, c.type, c.title, c.description, u.handle,
 	COALESCE(c.published_at, 'epoch'::timestamptz), COALESCE(c.duration_ms, 0),
 	COALESCE((SELECT m.manifest::text FROM artifact_manifests m
-	          WHERE m.content_id = c.id ORDER BY m.job_id DESC LIMIT 1), '')`
+	          WHERE m.content_id = c.id ORDER BY m.job_id DESC LIMIT 1), ''),
+	c.origin, COALESCE(c.source_url, '')`
 
 const publicFilter = `
 	c.publish_state = 'published' AND c.review_status = 'approved'
@@ -86,7 +131,7 @@ func (r *Repository) List(ctx context.Context, cursor int64, limit int) ([]Page,
 	for rows.Next() {
 		var raw rawRow
 		if err := rows.Scan(&raw.id, &raw.slug, &raw.kind, &raw.title, &raw.description,
-			&raw.handle, &raw.publishedAt, &raw.durationMS, &raw.manifestText); err != nil {
+			&raw.handle, &raw.publishedAt, &raw.durationMS, &raw.manifestText, &raw.origin, &raw.sourceURL); err != nil {
 			return nil, err
 		}
 		page, err := r.build(ctx, raw)
@@ -105,7 +150,7 @@ func (r *Repository) Get(ctx context.Context, slug string) (Page, error) {
 		FROM contents c JOIN users u ON u.id = c.author_id
 		WHERE `+publicFilter+` AND c.slug = $1`, slug).Scan(
 		&raw.id, &raw.slug, &raw.kind, &raw.title, &raw.description,
-		&raw.handle, &raw.publishedAt, &raw.durationMS, &raw.manifestText)
+		&raw.handle, &raw.publishedAt, &raw.durationMS, &raw.manifestText, &raw.origin, &raw.sourceURL)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Page{}, ErrNotFound
 	}
@@ -141,23 +186,20 @@ func (r *Repository) build(ctx context.Context, raw rawRow) (Page, error) {
 
 	if raw.manifestText != "" {
 		var manifest struct {
-			DurationMS int64 `json:"duration_ms"`
-			Files      []struct {
-				Key string `json:"key"`
-			} `json:"files"`
+			DurationMS int64          `json:"duration_ms"`
+			Files      []manifestFile `json:"files"`
 		}
 		if err := json.Unmarshal([]byte(raw.manifestText), &manifest); err == nil {
 			if page.DurationMS == 0 && manifest.DurationMS > 0 {
 				page.DurationMS = manifest.DurationMS
 				page.DurationISO = fmt.Sprintf("PT%dS", manifest.DurationMS/1000)
 			}
+			if key := manifestThumbnail(manifest.Files); key != "" {
+				page.ThumbnailURL = r.stableURL(key)
+			}
 			for _, file := range manifest.Files {
-				base := file.Key[strings.LastIndex(file.Key, "/")+1:]
+				base := pathpkg.Base(file.Key)
 				switch {
-				case base == "poster.webp" || strings.HasPrefix(base, "cover-"):
-					if page.ThumbnailURL == "" {
-						page.ThumbnailURL = r.stableURL(file.Key)
-					}
 				case base == "master.m3u8":
 					page.ContentURL = r.stableURL(file.Key)
 				case page.ContentURL == "" && strings.HasSuffix(base, ".mp4") && base != "mezzanine.mp4":
@@ -165,6 +207,10 @@ func (r *Repository) build(ctx context.Context, raw rawRow) (Page, error) {
 				}
 			}
 		}
+	}
+
+	if page.ContentURL == "" {
+		page.ContentURL = externalContentURL(raw.origin, raw.sourceURL)
 	}
 
 	images, err := r.images(ctx, raw.id)

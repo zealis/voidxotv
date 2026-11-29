@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/yejie/voidxotv/internal/modules/notifications"
+	"github.com/yejie/voidxotv/internal/platform/remoteurl"
 )
 
 // SourceChecker 周期探测去中心化（external_direct）视频的在线地址：
@@ -40,7 +41,7 @@ func NewSourceChecker(db *pgxpool.Pool, log *slog.Logger) *SourceChecker {
 	return &SourceChecker{
 		db:     db,
 		log:    log,
-		client: &http.Client{Timeout: sourceProbeTimeout},
+		client: remoteurl.NewClient(sourceProbeTimeout),
 	}
 }
 
@@ -204,6 +205,9 @@ func (s *SourceChecker) notifyAuthor(ctx context.Context, authorID int64, title 
 // probeDirectVideo 用 Range GET 探测在线地址：部分源站对 HEAD 表现异常，
 // 拉 1 字节足以确认「可访问且可按范围读取」。2xx / 3xx 都算可达。
 func probeDirectVideo(ctx context.Context, client *http.Client, raw string) bool {
+	if err := remoteurl.ValidatePublic(raw); err != nil {
+		return false
+	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, raw, nil)
 	if err != nil {
 		return false

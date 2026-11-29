@@ -57,6 +57,8 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("GET /api/v1/admin/reviews", h.wrap(PermReviewRead, false, h.reviewQueue))
 	mux.Handle("GET /api/v1/admin/reviews/{id}", h.wrap(PermReviewRead, false, h.reviewItem))
 	mux.Handle("POST /api/v1/admin/reviews/{id}/decision", h.wrap(PermReviewDecide, true, h.decide))
+	mux.Handle("POST /api/v1/admin/reviews/{id}/schedule-takedown", h.wrap(PermReviewDecide, true, h.scheduleTakedown))
+	mux.Handle("DELETE /api/v1/admin/reviews/{id}/schedule-takedown", h.wrap(PermReviewDecide, true, h.cancelTakedown))
 	mux.Handle("POST /api/v1/admin/reviews/batch-approve", h.wrap(PermReviewDecide, true, h.batchApprove))
 
 	// 申诉（§9.4）：与审核共用评审权限，读取需 reviews:read。

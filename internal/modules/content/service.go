@@ -5,12 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"strings"
 	"time"
 	"unicode/utf8"
 
 	"github.com/yejie/voidxotv/internal/modules/spam"
+	"github.com/yejie/voidxotv/internal/platform/remoteurl"
 )
 
 // Service enforces the publishing and visibility rules from 开发技术规范 §3.2 / §6.1.
@@ -83,8 +83,10 @@ func normalizeExternalDirect(input *CreateDraftInput) error {
 		return ErrInvalidType
 	}
 	raw := strings.TrimSpace(input.SourceURL)
-	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+	if raw == "" {
+		return ErrInvalidInput
+	}
+	if err := remoteurl.ValidatePublic(raw); err != nil {
 		return ErrInvalidInput
 	}
 	input.SourceURL = raw

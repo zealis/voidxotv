@@ -15,6 +15,7 @@
 import type HlsType from 'hls.js'
 import type { FeedItem, FeedMedia } from './useFeed'
 import { clampVolume, readPlayerAudio, savePlayerAudio } from '~/utils/playerAudio'
+import { shouldRecoverMutedPlayback } from '~/utils/playerSound'
 
 // 预载态只缓冲头部：够秒开即可，避免窗口内 8 条一起下完整视频。
 const WARM_BUFFER_SECONDS = 6
@@ -42,6 +43,7 @@ interface Entry {
   failed: boolean
   ready: boolean
   loading: boolean
+  pausedByUser: boolean
   duration: number
   videoWidth: number
   videoHeight: number
@@ -112,9 +114,6 @@ export function useImmersivePlayer(options: PlayerOptions = {}) {
   // 冷启动「试一次开声音」每次页面只做一次，失败后等第一次交互。
   let soundProbeTried = false
   let releaseGesture: (() => void) | null = null
-  // 交互解除静音后，紧接着的那次「切换播放状态」要被吞掉：
-  // 否则点画面开声音的同时又把视频暂停了（用户看到的是「点了反而停住」）。
-  let swallowToggleUntil = 0
 
   function restoreAudioOnce(): void {
     if (audioRestored || !import.meta.client) return
@@ -143,7 +142,7 @@ export function useImmersivePlayer(options: PlayerOptions = {}) {
     state.muted = false
     setTimeout(() => {
       if (video.muted) return
-      if (!video.paused) return
+      if (!shouldRecoverMutedPlayback(video.paused, entry.pausedByUser)) return
       video.muted = true
       state.muted = true
       void video.play().catch(() => {})
@@ -161,12 +160,6 @@ export function useImmersivePlayer(options: PlayerOptions = {}) {
       disarm()
       if (!wantSound) return
       applySound(activeEntry())
-      // 这次交互本来会切播放状态（点画面 / 空格）时吞掉它：先出声，不要顺手暂停。
-      // 方向键只挪进度，不吞。
-      const isSpace = event.type === 'keydown' && (event as KeyboardEvent).key === ' '
-      if (target?.closest('.media-slot') || isSpace) {
-        swallowToggleUntil = Date.now() + 800
-      }
     }
     const disarm = () => {
       window.removeEventListener('pointerdown', handler, true)
@@ -266,6 +259,7 @@ export function useImmersivePlayer(options: PlayerOptions = {}) {
 
     video.addEventListener('play', () => {
       entry.ready = true
+      entry.pausedByUser = false
       if (!isActive()) return
       state.playing = true
       state.ended = false
@@ -341,6 +335,7 @@ export function useImmersivePlayer(options: PlayerOptions = {}) {
       failed: false,
       ready: false,
       loading: false,
+      pausedByUser: false,
       duration: 0,
       videoWidth: 0,
       videoHeight: 0,
@@ -671,16 +666,12 @@ export function useImmersivePlayer(options: PlayerOptions = {}) {
   }
 
   async function toggle(): Promise<void> {
-    // 刚刚由交互解除了静音：这一下点按是用来「开声音」的，不要顺手暂停。
-    if (Date.now() < swallowToggleUntil) {
-      swallowToggleUntil = 0
-      return
-    }
     const entry = activeEntry()
     if (!entry) return
     if (entry.video.paused) {
       try { await entry.video.play() } catch { state.playing = false }
     } else {
+      entry.pausedByUser = true
       entry.video.pause()
     }
   }

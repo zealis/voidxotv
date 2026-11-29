@@ -1,6 +1,7 @@
 package admin
 
 import (
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
@@ -45,16 +46,23 @@ func (h *Handler) decideAppeal(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	principal, _ := principalFrom(r.Context())
-	result, err := h.repo.DecideAppeal(r.Context(), id, principal.AdminID,
-		request.Approve, request.Note)
-	if err != nil {
-		h.writeError(w, r, err)
-		return
-	}
 	action := "appeal.reject"
 	if request.Approve {
 		action = "appeal.accept"
 	}
-	h.audit(r, action, "content_appeal", id, nil, result)
+	var ip any
+	if value := clientIP(r); value != "" {
+		if parsed := net.ParseIP(value); parsed != nil {
+			ip = parsed.String()
+		}
+	}
+	result, err := h.repo.DecideAppeal(r.Context(), id, principal.AdminID,
+		request.Approve, request.Note, AuditContext{
+			Role: principal.Role, Action: action, IP: ip, UserAgent: r.UserAgent(),
+		})
+	if err != nil {
+		h.writeError(w, r, err)
+		return
+	}
 	httpserver.JSON(w, http.StatusOK, result)
 }

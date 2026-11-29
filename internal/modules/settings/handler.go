@@ -201,17 +201,17 @@ func (h *Handler) patchProfile(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			h.removeImage(ctx, oldKey)
 		}
+	} else if request.BackgroundPreset != nil {
+		var oldKey string
+		var next Profile
+		oldKey, next, err = h.repo.UpdateProfileAndBackgroundPreset(ctx, principal.UserID,
+			request.DisplayName, request.Bio, *request.BackgroundPreset)
+		if err == nil {
+			profile = next
+			h.removeImage(ctx, oldKey)
+		}
 	} else {
 		profile, err = h.repo.UpdateProfile(ctx, principal.UserID, request.DisplayName, request.Bio)
-		if err == nil && request.BackgroundPreset != nil {
-			var oldKey string
-			var next Profile
-			oldKey, next, err = h.repo.SwapBackgroundKey(ctx, principal.UserID, "", request.BackgroundPreset)
-			if err == nil {
-				profile = next
-				h.removeImage(ctx, oldKey)
-			}
-		}
 	}
 	if err != nil {
 		h.fail(w, r, err)
