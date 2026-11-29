@@ -57,6 +57,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	// 草稿箱批量删除（§11.1 列表型页面的批量操作）。
 	mux.Handle("POST /api/v1/contents/batch-delete", h.guarded(h.batchRemove))
 	mux.Handle("POST /api/v1/contents/{id}/publish", h.guarded(h.publish))
+	mux.Handle("PUT /api/v1/contents/{id}/pin", h.guarded(h.pin))
 	mux.Handle("GET /api/v1/contents/mine", h.auth.RequireAuth(http.HandlerFunc(h.mine)))
 	// 「我」页面（UI 规范 §10）：计数区 + 作品/喜欢/收藏三分区。
 	mux.Handle("GET /api/v1/me/counts", h.auth.RequireAuth(http.HandlerFunc(h.myCounts)))
@@ -434,7 +435,7 @@ func (h *Handler) writeError(w http.ResponseWriter, r *http.Request, err error) 
 		errors.Is(err, ErrTopicName), errors.Is(err, ErrTopicLimit), errors.Is(err, ErrTopicUnavailable),
 		errors.Is(err, ErrGallerySize), errors.Is(err, ErrGalleryLimit), errors.Is(err, ErrGalleryType),
 		errors.Is(err, ErrBadImage), errors.Is(err, ErrGalleryOrder),
-		errors.Is(err, ErrCoverType):
+		errors.Is(err, ErrCoverType), errors.Is(err, ErrNotPinnable):
 		status, code, message = http.StatusBadRequest, "invalid_input", err.Error()
 	case errors.Is(err, ErrNotDraft):
 		status, code, message = http.StatusConflict, "not_draft", err.Error()

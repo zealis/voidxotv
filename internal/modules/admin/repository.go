@@ -160,7 +160,6 @@ type ReviewItem struct {
 	Handle         string                    `json:"handle"`
 	PublishedAt    string                    `json:"published_at"`
 	ReviewStatus   string                    `json:"review_status"`
-	UnpublishAt    *time.Time                `json:"unpublish_at,omitempty"`
 	RiskScore      int                       `json:"risk_score"`
 	ReportCount    int                       `json:"report_count"`
 	RiskLabels     []string                  `json:"risk_labels"`
@@ -178,7 +177,7 @@ type AdminContentDeclaration struct {
 const reviewQueueSQL = `
 	SELECT c.id, c.slug, c.type, c.title, c.author_id, u.handle,
 	       to_char(COALESCE(c.published_at, c.created_at) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS"Z"'),
-	       c.review_status, c.unpublish_at,
+	       c.review_status,
 	       COALESCE(rp.reports, 0)::int,
 	       COALESCE(sg.machine, 0)::int,
 	       COALESCE(sg.copyright, 0)::int,
@@ -207,8 +206,7 @@ const reviewQueueSQL = `
 	  AND ((c.review_status IN ('pending', 'limited'))
 	       OR (c.review_status = 'approved'
 	           AND (COALESCE(rp.reports, 0) > 0 OR COALESCE(sg.machine, 0) > 0
-	                OR COALESCE(sg.copyright, 0) > 0))
-	       OR c.unpublish_at IS NOT NULL)
+	                OR COALESCE(sg.copyright, 0) > 0)))
 `
 
 func (r *Repository) ReviewQueue(ctx context.Context, limit int) ([]ReviewItem, error) {
@@ -277,7 +275,7 @@ func scanReviewItems(rows pgx.Rows) ([]ReviewItem, error) {
 		var item ReviewItem
 		var reports, machine, copyright int
 		if err := rows.Scan(&item.ContentID, &item.Slug, &item.Type, &item.Title,
-			&item.AuthorID, &item.Handle, &item.PublishedAt, &item.ReviewStatus, &item.UnpublishAt,
+			&item.AuthorID, &item.Handle, &item.PublishedAt, &item.ReviewStatus,
 			&reports, &machine, &copyright, &item.WaitingMinutes, &item.PosterKey); err != nil {
 			return nil, fmt.Errorf("admin: scan review: %w", err)
 		}
@@ -377,7 +375,10 @@ func applyDecisionTx(ctx context.Context, tx pgx.Tx, contentID, adminID int64,
 
 	if _, err := tx.Exec(ctx, `
 		UPDATE contents
-		SET review_status = $2, feed_eligible = $3, recommend_eligible = $4, updated_at = now()
+		SET review_status = $2, feed_eligible = $3, recommend_eligible = $4,
+		    deleted_at = CASE WHEN $2 = 'taken_down' THEN now() ELSE deleted_at END,
+		    pinned_at = CASE WHEN $2 IN ('rejected', 'taken_down', 'limited') THEN NULL ELSE pinned_at END,
+		    updated_at = now()
 		WHERE id = $1`, contentID, newStatus, feedEligible, recommendable); err != nil {
 		return result, err
 	}

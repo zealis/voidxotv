@@ -50,14 +50,15 @@ type Config struct {
 	FFmpegPath  string
 	FFprobePath string
 
-	WorkerID           string
-	WorkerTempDir      string
-	WorkerLeaseTTL     time.Duration
-	WorkerHeartbeat    time.Duration
-	WorkerIdleInterval time.Duration
-	TranscodeTimeout   time.Duration
-	MaxUploadBytes     int64
-	ShortVideoMaxMS    int64
+	WorkerID                  string
+	WorkerTempDir             string
+	WorkerLeaseTTL            time.Duration
+	WorkerHeartbeat           time.Duration
+	WorkerIdleInterval        time.Duration
+	TranscodeTimeout          time.Duration
+	MaxUploadBytes            int64
+	ShortVideoMaxMS           int64
+	ContentPurgeRetentionDays int
 	// M5：HEVC 作为可选流，默认关闭；H.264 始终是强制回退（§5.1）。
 	TranscodeHEVC bool
 
@@ -98,57 +99,58 @@ type Config struct {
 // Load reads the environment and fails fast on invalid values.
 func Load() (Config, error) {
 	cfg := Config{
-		Env:                    env("ENV", "dev"),
-		HTTPAddr:               env("HTTP_ADDR", "127.0.0.1:18080"),
-		LogLevel:               env("LOG_LEVEL", "info"),
-		DatabaseURL:            env("DATABASE_URL", ""),
-		DBMaxOpenConns:         intEnv("DB_MAX_OPEN_CONNS", 20),
-		DBMinIdleConns:         intEnv("DB_MIN_IDLE_CONNS", 2),
-		DBConnMaxLifetime:      durationEnv("DB_CONN_MAX_LIFETIME", 30*time.Minute),
-		RedisAddr:              env("REDIS_ADDR", "127.0.0.1:6379"),
-		RedisPassword:          env("REDIS_PASSWORD", ""),
-		RedisDB:                intEnv("REDIS_DB", 0),
-		WebOrigin:              env("WEB_ORIGIN", "http://127.0.0.1:3000"),
-		APIOrigin:              env("API_ORIGIN", "http://127.0.0.1:18080"),
-		AllowedOrigins:         splitCSV(env("ALLOWED_ORIGINS", "http://127.0.0.1:3000")),
-		CookieSecure:           boolEnv("COOKIE_SECURE", false),
-		SessionIdleTTL:         durationEnv("SESSION_IDLE_TTL", 30*time.Minute),
-		SessionAbsoluteTTL:     durationEnv("SESSION_ABSOLUTE_TTL", 168*time.Hour),
-		S3Endpoint:             env("S3_ENDPOINT", ""),
-		S3PublicEndpoint:       env("S3_PUBLIC_ENDPOINT", ""),
-		S3Bucket:               env("S3_BUCKET", ""),
-		S3Region:               env("S3_REGION", "us-east-1"),
-		S3AccessKey:            env("S3_ACCESS_KEY", ""),
-		S3SecretKey:            env("S3_SECRET_KEY", ""),
-		S3PublicRead:           boolEnv("S3_PUBLIC_READ", false),
-		FFmpegPath:             env("FFMPEG_PATH", "ffmpeg"),
-		FFprobePath:            env("FFPROBE_PATH", "ffprobe"),
-		WorkerID:               env("WORKER_ID", defaultWorkerID()),
-		WorkerTempDir:          env("WORKER_TEMP_DIR", os.TempDir()),
-		WorkerLeaseTTL:         durationEnv("WORKER_LEASE_TTL", 60*time.Second),
-		WorkerHeartbeat:        durationEnv("WORKER_HEARTBEAT", 20*time.Second),
-		WorkerIdleInterval:     durationEnv("WORKER_IDLE_INTERVAL", 5*time.Second),
-		TranscodeTimeout:       durationEnv("TRANSCODE_TIMEOUT", 30*time.Minute),
-		MaxUploadBytes:         int64(intEnv("MAX_UPLOAD_MB", 2048)) * 1024 * 1024,
-		ShortVideoMaxMS:        int64(intEnv("SHORT_VIDEO_MAX_MS", 180000)),
-		TranscodeHEVC:          boolEnv("TRANSCODE_HEVC", false),
-		FeedRanking:            env("FEED_RANKING", "rule"),
-		FeedCandidateDays:      intEnv("FEED_CANDIDATE_DAYS", 30),
-		SiteURL:                env("SITE_URL", "http://127.0.0.1:13000"),
-		DeliveryToken:          env("DELIVERY_TOKEN", "dev-internal-token"),
-		DeliveryNuxtOrigin:     env("DELIVERY_NUXT_ORIGIN", "http://127.0.0.1:13000"),
-		DeliveryDebounce:       durationEnv("DELIVERY_DEBOUNCE", 3*time.Second),
-		DeliveryHomeDebounce:   durationEnv("DELIVERY_HOME_DEBOUNCE", 5*time.Second),
-		DeliveryLeaseTTL:       durationEnv("DELIVERY_LEASE_TTL", 60*time.Second),
-		DeliveryIdleInterval:   durationEnv("DELIVERY_IDLE_INTERVAL", 2*time.Second),
-		DeliveryMaxAttempts:    intEnv("DELIVERY_MAX_ATTEMPTS", 5),
-		OutboxMaxAttempts:      intEnv("DELIVERY_OUTBOX_MAX_ATTEMPTS", 8),
-		CDNZoneID:              env("CDN_ZONE_ID", ""),
-		CDNAPIToken:            env("CDN_API_TOKEN", ""),
-		TrustedImportHosts:     splitCSV(env("TRUSTED_IMPORT_HOSTS", "")),
-		StatsInterval:          durationEnv("STATS_INTERVAL", 5*time.Minute),
-		ImportsInterval:        durationEnv("IMPORTS_INTERVAL", 5*time.Second),
-		AdminBootstrapPassword: env("ADMIN_BOOTSTRAP_PASSWORD", ""),
+		Env:                       env("ENV", "dev"),
+		HTTPAddr:                  env("HTTP_ADDR", "127.0.0.1:18080"),
+		LogLevel:                  env("LOG_LEVEL", "info"),
+		DatabaseURL:               env("DATABASE_URL", ""),
+		DBMaxOpenConns:            intEnv("DB_MAX_OPEN_CONNS", 20),
+		DBMinIdleConns:            intEnv("DB_MIN_IDLE_CONNS", 2),
+		DBConnMaxLifetime:         durationEnv("DB_CONN_MAX_LIFETIME", 30*time.Minute),
+		RedisAddr:                 env("REDIS_ADDR", "127.0.0.1:6379"),
+		RedisPassword:             env("REDIS_PASSWORD", ""),
+		RedisDB:                   intEnv("REDIS_DB", 0),
+		WebOrigin:                 env("WEB_ORIGIN", "http://127.0.0.1:3000"),
+		APIOrigin:                 env("API_ORIGIN", "http://127.0.0.1:18080"),
+		AllowedOrigins:            splitCSV(env("ALLOWED_ORIGINS", "http://127.0.0.1:3000")),
+		CookieSecure:              boolEnv("COOKIE_SECURE", false),
+		SessionIdleTTL:            durationEnv("SESSION_IDLE_TTL", 30*time.Minute),
+		SessionAbsoluteTTL:        durationEnv("SESSION_ABSOLUTE_TTL", 168*time.Hour),
+		S3Endpoint:                env("S3_ENDPOINT", ""),
+		S3PublicEndpoint:          env("S3_PUBLIC_ENDPOINT", ""),
+		S3Bucket:                  env("S3_BUCKET", ""),
+		S3Region:                  env("S3_REGION", "us-east-1"),
+		S3AccessKey:               env("S3_ACCESS_KEY", ""),
+		S3SecretKey:               env("S3_SECRET_KEY", ""),
+		S3PublicRead:              boolEnv("S3_PUBLIC_READ", false),
+		FFmpegPath:                env("FFMPEG_PATH", "ffmpeg"),
+		FFprobePath:               env("FFPROBE_PATH", "ffprobe"),
+		WorkerID:                  env("WORKER_ID", defaultWorkerID()),
+		WorkerTempDir:             env("WORKER_TEMP_DIR", os.TempDir()),
+		WorkerLeaseTTL:            durationEnv("WORKER_LEASE_TTL", 60*time.Second),
+		WorkerHeartbeat:           durationEnv("WORKER_HEARTBEAT", 20*time.Second),
+		WorkerIdleInterval:        durationEnv("WORKER_IDLE_INTERVAL", 5*time.Second),
+		TranscodeTimeout:          durationEnv("TRANSCODE_TIMEOUT", 30*time.Minute),
+		MaxUploadBytes:            int64(intEnv("MAX_UPLOAD_MB", 2048)) * 1024 * 1024,
+		ShortVideoMaxMS:           int64(intEnv("SHORT_VIDEO_MAX_MS", 180000)),
+		ContentPurgeRetentionDays: intEnv("CONTENT_PURGE_RETENTION_DAYS", 7),
+		TranscodeHEVC:             boolEnv("TRANSCODE_HEVC", false),
+		FeedRanking:               env("FEED_RANKING", "rule"),
+		FeedCandidateDays:         intEnv("FEED_CANDIDATE_DAYS", 30),
+		SiteURL:                   env("SITE_URL", "http://127.0.0.1:13000"),
+		DeliveryToken:             env("DELIVERY_TOKEN", "dev-internal-token"),
+		DeliveryNuxtOrigin:        env("DELIVERY_NUXT_ORIGIN", "http://127.0.0.1:13000"),
+		DeliveryDebounce:          durationEnv("DELIVERY_DEBOUNCE", 3*time.Second),
+		DeliveryHomeDebounce:      durationEnv("DELIVERY_HOME_DEBOUNCE", 5*time.Second),
+		DeliveryLeaseTTL:          durationEnv("DELIVERY_LEASE_TTL", 60*time.Second),
+		DeliveryIdleInterval:      durationEnv("DELIVERY_IDLE_INTERVAL", 2*time.Second),
+		DeliveryMaxAttempts:       intEnv("DELIVERY_MAX_ATTEMPTS", 5),
+		OutboxMaxAttempts:         intEnv("DELIVERY_OUTBOX_MAX_ATTEMPTS", 8),
+		CDNZoneID:                 env("CDN_ZONE_ID", ""),
+		CDNAPIToken:               env("CDN_API_TOKEN", ""),
+		TrustedImportHosts:        splitCSV(env("TRUSTED_IMPORT_HOSTS", "")),
+		StatsInterval:             durationEnv("STATS_INTERVAL", 5*time.Minute),
+		ImportsInterval:           durationEnv("IMPORTS_INTERVAL", 5*time.Second),
+		AdminBootstrapPassword:    env("ADMIN_BOOTSTRAP_PASSWORD", ""),
 
 		SMTPHost:     env("YJ_SMTP_HOST", ""),
 		SMTPPort:     intEnv("YJ_SMTP_PORT", 587),
@@ -204,6 +206,9 @@ func (c Config) Validate() error {
 	}
 	if c.FeedCandidateDays < 1 || c.FeedCandidateDays > 365 {
 		return errors.New("config: YJ_FEED_CANDIDATE_DAYS must be between 1 and 365")
+	}
+	if c.ContentPurgeRetentionDays < 1 || c.ContentPurgeRetentionDays > 365 {
+		return errors.New("config: YJ_CONTENT_PURGE_RETENTION_DAYS must be between 1 and 365")
 	}
 	for _, origin := range c.AllowedOrigins {
 		parsed, err := url.Parse(origin)

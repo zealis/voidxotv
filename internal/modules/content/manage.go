@@ -56,6 +56,7 @@ func (r *Repository) Manage(ctx context.Context, contentID, authorID int64, inpu
 		  title = COALESCE($3::text, title),
 		  description = COALESCE($4::text, description),
 		  visibility = COALESCE($5::text, visibility),
+		  pinned_at = CASE WHEN COALESCE($5::text, visibility) <> 'public' THEN NULL ELSE pinned_at END,
 		  updated_at = now()
 		WHERE id = $1 AND author_id = $2 AND publish_state <> 'deleted'
 		RETURNING `+contentColumns,
@@ -86,7 +87,7 @@ func (r *Repository) SoftDelete(ctx context.Context, contentID, authorID int64) 
 
 	var slug string
 	err = tx.QueryRow(ctx, `
-		UPDATE contents SET publish_state = 'deleted', updated_at = now()
+		UPDATE contents SET publish_state = 'deleted', deleted_at = now(), pinned_at = NULL, updated_at = now()
 		WHERE id = $1 AND author_id = $2 AND publish_state <> 'deleted'
 		RETURNING slug`, contentID, authorID).Scan(&slug)
 	if errors.Is(err, pgx.ErrNoRows) {
@@ -185,7 +186,7 @@ func (r *Repository) SoftDeleteMany(ctx context.Context, ids []int64, authorID i
 	}
 	// 先把 RETURNING 读干净再写 outbox：同一个事务连接上不能边读 rows 边执行新语句。
 	rows, err := tx.Query(ctx, `
-		UPDATE contents SET publish_state = 'deleted', updated_at = now()
+		UPDATE contents SET publish_state = 'deleted', deleted_at = now(), pinned_at = NULL, updated_at = now()
 		WHERE id = ANY($1) AND author_id = $2 AND publish_state <> 'deleted'
 		RETURNING id, slug`, ids, authorID)
 	if err != nil {

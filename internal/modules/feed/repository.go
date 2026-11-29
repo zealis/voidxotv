@@ -3,6 +3,8 @@ package feed
 import (
 	"context"
 	"fmt"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jackc/pgx/v5"
@@ -120,23 +122,47 @@ func (r *Repository) TagsFor(ctx context.Context, contentIDs []int64) (map[int64
 
 // ListByHandle backs the public creator page; visibility rules are identical to
 // the home feed so a creator page can never expose non-public content.
-func (r *Repository) ListByHandle(ctx context.Context, handle string, cursor int64, limit int) ([]row, error) {
+func (r *Repository) ListByHandle(ctx context.Context, handle string, cursor creatorCursor, limit int) ([]row, error) {
 	handle = nightid.Normalize(handle)
 	rows, err := r.db.Query(ctx, `
 		SELECT c.id, c.slug, c.type, c.title, c.description, c.origin, c.source_url, c.author_id, u.handle, u.display_name,
-		       COALESCE(c.published_at, 'epoch'::timestamptz), COALESCE(c.duration_ms, 0)
+		       COALESCE(c.published_at, 'epoch'::timestamptz), COALESCE(c.duration_ms, 0),
+		       COALESCE(c.pinned_at, 'epoch'::timestamptz)
 		FROM contents c JOIN users u ON u.id = c.author_id
 		WHERE u.handle = $1
 		  AND c.publish_state = 'published' AND c.review_status = 'approved'
 		  AND c.visibility = 'public' AND c.feed_eligible AND c.recommend_eligible
 		  AND u.status = 'active'
-		  AND ($2 = 0 OR c.id < $2)
-		ORDER BY c.id DESC LIMIT $3`, handle, cursor, limit)
+		  AND (
+		    NOT $2 OR
+		    ($3 AND (c.pinned_at IS NULL OR (c.pinned_at, c.id) < ($4, $5))) OR
+		    (NOT $3 AND c.pinned_at IS NULL AND c.id < $5)
+		  )
+		ORDER BY (c.pinned_at IS NOT NULL) DESC, c.pinned_at DESC NULLS LAST, c.id DESC
+		LIMIT $6`, handle, !cursor.empty(), cursor.pinned, cursor.at, cursor.id, limit)
 	if err != nil {
 		return nil, fmt.Errorf("feed: list by handle: %w", err)
 	}
 	defer rows.Close()
-	return scanRows(rows)
+	var result []row
+	for rows.Next() {
+		var item row
+		var publishedAt, pinnedAt time.Time
+		if err := rows.Scan(&item.ID, &item.Slug, &item.Type, &item.Title, &item.Description, &item.Origin, &item.SourceURL,
+			&item.AuthorID, &item.Handle, &item.DisplayName, &publishedAt, &item.DurationMS, &pinnedAt); err != nil {
+			return nil, fmt.Errorf("feed: scan creator row: %w", err)
+		}
+		if publishedAt.Year() > 1970 {
+			value := publishedAt
+			item.PublishedAt = &value
+		}
+		if pinnedAt.Year() > 1970 {
+			value := pinnedAt
+			item.PinnedAt = &value
+		}
+		result = append(result, item)
+	}
+	return result, rows.Err()
 }
 
 // ListByTopic backs /topic/[slug]; only available topics are publicly browsable.
@@ -359,12 +385,72 @@ type Entry struct {
 	Handle      string
 	DisplayName string
 	PublishedAt *time.Time
+	PinnedAt    *time.Time
 	DurationMS  int64
 	// 去中心化（external_direct）：playback 组装需要原始直链。
 	Origin    string
 	SourceURL string
 	// Score 仅规则排序模式使用，作为不透明游标的一部分返回。
 	Score float64
+}
+
+type creatorCursor struct {
+	pinned bool
+	at     time.Time
+	id     int64
+}
+
+func (c creatorCursor) empty() bool { return c.id == 0 }
+
+func (c creatorCursor) encode() string {
+	if c.id == 0 {
+		return ""
+	}
+	if c.pinned {
+		return fmt.Sprintf("p:%d:%d", c.at.UnixNano(), c.id)
+	}
+	return fmt.Sprintf("u:%d", c.id)
+}
+
+func parseCreatorCursor(raw string) creatorCursor {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return creatorCursor{}
+	}
+	if strings.HasPrefix(raw, "p:") {
+		parts := strings.Split(raw, ":")
+		if len(parts) != 3 {
+			return creatorCursor{}
+		}
+		nano, err := strconv.ParseInt(parts[1], 10, 64)
+		if err != nil {
+			return creatorCursor{}
+		}
+		id, err := strconv.ParseInt(parts[2], 10, 64)
+		if err != nil || id <= 0 {
+			return creatorCursor{}
+		}
+		return creatorCursor{pinned: true, at: time.Unix(0, nano).UTC(), id: id}
+	}
+	if strings.HasPrefix(raw, "u:") {
+		id, err := strconv.ParseInt(strings.TrimPrefix(raw, "u:"), 10, 64)
+		if err == nil && id > 0 {
+			return creatorCursor{id: id}
+		}
+		return creatorCursor{}
+	}
+	id, err := strconv.ParseInt(raw, 10, 64)
+	if err == nil && id > 0 {
+		return creatorCursor{id: id}
+	}
+	return creatorCursor{}
+}
+
+func creatorCursorFor(entry row) creatorCursor {
+	if entry.PinnedAt != nil {
+		return creatorCursor{pinned: true, at: *entry.PinnedAt, id: entry.ID}
+	}
+	return creatorCursor{id: entry.ID}
 }
 
 // row keeps the internal call sites terse; Entry is the exported alias.

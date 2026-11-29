@@ -1,11 +1,12 @@
 <script setup lang="ts">
 // 右侧操作栏（UI 规范 §6.2）：圆形玻璃底仅用于按钮，头像使用实色描边。
 // 低频的「晚点再看」与「举报」收进分享下方三个点的菜单，避免操作栏被次要动作拉长。
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { FeedItem } from '~/composables/useFeed'
 import { errorMessage, useApi } from '~/composables/useApi'
+import { moderationAction } from '~/utils/moderationAction'
 
-const { api } = useApi()
+const { api, getMe } = useApi()
 
 const props = defineProps<{
   item: FeedItem
@@ -49,6 +50,24 @@ const moreButton = ref<HTMLButtonElement | null>(null)
 const watchLaterItem = ref<HTMLButtonElement | null>(null)
 const downloadItem = ref<HTMLButtonElement | null>(null)
 const reportItem = ref<HTMLButtonElement | null>(null)
+const deleteItem = ref<HTMLButtonElement | null>(null)
+const pinItem = ref<HTMLButtonElement | null>(null)
+const viewerID = ref(0)
+const pinning = ref(false)
+const confirmingDelete = ref(false)
+let deleteTimer: ReturnType<typeof setTimeout> | null = null
+const canPin = computed(() => props.item.type === 'video' && viewerID.value > 0
+  && viewerID.value === props.item.author.id)
+const canDelete = computed(() => moderationAction(viewerID.value, props.item.author.id, props.item.id) === 'delete')
+const canReport = computed(() => moderationAction(viewerID.value, props.item.author.id, props.item.id) === 'report')
+const authorHref = computed(() => viewerID.value === props.item.author.id
+  ? '/me'
+  : `/creator/${props.item.author.handle}`)
+
+onMounted(async () => {
+  const me = await getMe()
+  viewerID.value = me?.user_id || 0
+})
 
 // 「下载原图」指向下载接口：服务端校验作品公开可见后返回短时签名地址，
 // 原图以 Content-Disposition: attachment 下发，页面不会被顶掉。
@@ -88,6 +107,7 @@ async function onDownload() {
 function closeMore(restoreFocus = false) {
   if (!moreOpen.value) return
   moreOpen.value = false
+  confirmingDelete.value = false
   if (restoreFocus) moreButton.value?.focus()
 }
 
@@ -103,6 +123,43 @@ function onWatchLater() {
 function onReport() {
   closeMore()
   emit('report')
+}
+
+function onDelete() {
+  if (!canDelete.value) return
+  if (confirmingDelete.value) {
+    confirmingDelete.value = false
+    void deleteWork()
+    return
+  }
+  confirmingDelete.value = true
+  if (deleteTimer) clearTimeout(deleteTimer)
+  deleteTimer = setTimeout(() => { confirmingDelete.value = false }, 3000)
+}
+
+async function deleteWork() {
+  closeMore()
+  try {
+    await api(`/api/v1/contents/${props.item.id}`, { method: 'DELETE' })
+    emit('notice', '作品已删除')
+    await navigateTo('/me')
+  } catch (error) {
+    emit('notice', errorMessage(error))
+  }
+}
+
+async function onPin() {
+  closeMore()
+  if (!canPin.value || pinning.value) return
+  pinning.value = true
+  try {
+    await api(`/api/v1/contents/${props.item.id}/pin`, { method: 'PUT' })
+    emit('notice', '已置顶到个人主页作品首位')
+  } catch (error) {
+    emit('notice', errorMessage(error))
+  } finally {
+    pinning.value = false
+  }
 }
 
 function onPointerDown(event: PointerEvent) {
@@ -129,7 +186,7 @@ watch(moreOpen, async (open) => {
     await nextTick()
     // 菜单项随内容类型变化：视频首项是「晚点再看」，图集首项是「下载原图」。
     if (moreOpen.value) {
-      (watchLaterItem.value ?? downloadItem.value ?? reportItem.value)?.focus()
+      (watchLaterItem.value ?? downloadItem.value ?? reportItem.value ?? deleteItem.value ?? pinItem.value)?.focus()
     }
   } else {
     document.removeEventListener('pointerdown', onPointerDown, true)
@@ -141,6 +198,7 @@ watch(moreOpen, async (open) => {
 watch(() => props.item.id, () => closeMore())
 
 onBeforeUnmount(() => {
+  if (deleteTimer) clearTimeout(deleteTimer)
   document.removeEventListener('pointerdown', onPointerDown, true)
   document.removeEventListener('keydown', onKeydown, true)
 })
@@ -150,8 +208,8 @@ onBeforeUnmount(() => {
   <aside class="rail" aria-label="作品操作">
     <div class="avatar-wrap">
       <NuxtLink
-        class="avatar-link" :to="`/creator/${props.item.author.handle}`"
-        :aria-label="`查看 ${authorName} 的主页`"
+        class="avatar-link" :to="authorHref"
+        :aria-label="viewerID === props.item.author.id ? '查看我的主页' : `查看 ${authorName} 的主页`"
       >
         <img v-if="props.avatar" class="avatar" :src="props.avatar" :alt="`${authorName} 的头像`" />
         <!-- 没有头像：昵称首字 + 按用户 id 取的色相底，与个人主页的占位一致；
@@ -227,10 +285,27 @@ onBeforeUnmount(() => {
           <span>{{ downloading ? '准备中…' : '下载原图' }}</span>
         </button>
         <button
+          v-if="canReport"
           ref="reportItem" type="button" class="more-item" role="menuitem" @click="onReport"
         >
           <ImIcon name="flag" :size="18" />
           <span>举报</span>
+        </button>
+        <button
+          v-if="canDelete"
+          ref="deleteItem" type="button" class="more-item" role="menuitem"
+          @click="onDelete"
+        >
+          <ImIcon name="trash" :size="18" />
+          <span>{{ confirmingDelete ? '确认删除' : '删除作品' }}</span>
+        </button>
+        <button
+          v-if="canPin"
+          ref="pinItem" type="button" class="more-item" role="menuitem"
+          :disabled="pinning" @click="onPin"
+        >
+          <ImIcon name="pin" :size="18" />
+          <span>{{ pinning ? '置顶中…' : '置顶' }}</span>
         </button>
       </div>
     </div>

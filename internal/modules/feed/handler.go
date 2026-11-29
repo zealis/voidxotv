@@ -93,16 +93,12 @@ func (h *Handler) creator(w http.ResponseWriter, r *http.Request) {
 			limit = max(1, min(parsed, 100))
 		}
 	}
-	cursor, _ := strconv.ParseInt(strings.TrimSpace(r.URL.Query().Get("cursor")), 10, 64)
-	if cursor < 0 {
-		cursor = 0
-	}
+	cursor := parseCreatorCursor(r.URL.Query().Get("cursor"))
 	items := make([]Item, 0, limit)
 	var nextCursor any
-	var lastRawID = cursor
 fetchLoop:
 	for {
-		rows, err := h.repo.ListByHandle(r.Context(), handle, lastRawID, limit+1)
+		rows, err := h.repo.ListByHandle(r.Context(), handle, cursor, limit+1)
 		if err != nil {
 			h.fail(w, r, err)
 			return
@@ -112,15 +108,15 @@ fetchLoop:
 			if err != nil {
 				// 缺产物的条目直接跳过（§3.2 媒体可用性），不影响整页。
 				h.log.Warn("feed: skip item", "content_id", entry.ID, "error", err)
-				lastRawID = entry.ID
+				cursor = creatorCursorFor(entry)
 				continue
 			}
 			if len(items) == limit {
-				nextCursor = lastRawID
+				nextCursor = cursor.encode()
 				break fetchLoop
 			}
 			items = append(items, item)
-			lastRawID = entry.ID
+			cursor = creatorCursorFor(entry)
 		}
 		if len(rows) < limit+1 {
 			break

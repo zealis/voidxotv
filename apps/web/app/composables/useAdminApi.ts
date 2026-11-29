@@ -42,7 +42,6 @@ export interface AdminReviewItem {
   handle: string
   published_at: string
   review_status: string
-  unpublish_at?: string
   risk_score: number
   report_count: number
   risk_labels: string[]

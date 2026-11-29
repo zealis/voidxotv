@@ -1,6 +1,7 @@
 // Package content · 作者侧话题能力（UI 规范 §8.1 字段规格 / 技术规范 §4.7）。
 // 用户自建话题普通名称自动可用；敏感或检测异常进入 pending，审核通过后才可公开关联；
-// 下线话题保留既有 content_topics 关联，但不再出现在候选与公开查询里。
+// 下线话题保留既有 content_topics 关联，但不再出现在候选与公开查询里；
+// 发布页候选只返回已通过审核且被后台推荐的话题。
 package content
 
 import (
@@ -118,6 +119,10 @@ func (r *Repository) SuggestTopics(ctx context.Context, query string, limit int)
 		SELECT t.id, t.slug, t.name, t.status
 		FROM topics t
 		WHERE t.status = 'available'
+		  AND EXISTS (
+		    SELECT 1 FROM topic_placements tp
+		    WHERE tp.topic_id = t.id AND tp.placement = 'featured'
+		  )
 		  AND ($1 = '%%' OR t.name ILIKE $1 OR t.slug ILIKE $1)
 		ORDER BY (SELECT count(*) FROM content_topics ct WHERE ct.topic_id = t.id) DESC, t.id ASC
 		LIMIT $2`, pattern, limit)

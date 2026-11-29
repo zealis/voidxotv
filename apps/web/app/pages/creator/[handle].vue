@@ -89,6 +89,7 @@ onMounted(async () => {
   if (!me) return
   if (me.handle === nightId.value) {
     isSelf.value = true
+    await navigateTo('/me', { replace: true })
     return
   }
   try {

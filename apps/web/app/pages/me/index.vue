@@ -2,6 +2,7 @@
 // 「我」：个人主页（作品 / 喜欢 / 收藏 / 观看历史 / 晚点再看）卡片网格。
 // 私有页面：动态 SSR、禁止公共缓存、不参与索引。
 import { ApiError, errorMessage } from '~/composables/useApi'
+import { workBadge } from '~/utils/profileStatus'
 
 const { open: openAuthDialog } = useAuthDialog()
 
@@ -16,6 +17,7 @@ interface ContentItem {
   publish_state: string
   review_status: string
   media_status?: string
+  pinned_at?: string
   visibility: string
   created_at: string
   poster_url?: string
@@ -156,11 +158,8 @@ const dialog = reactive({
 })
 
 const statusText: Record<string, string> = {
-  pending: '待审核', approved: '已通过', rejected: '已驳回',
+  pending: '审核中', approved: '已通过', rejected: '已驳回',
   taken_down: '已下架', limited: '已限流',
-}
-const mediaText: Record<string, string> = {
-  processing: '处理中', failed: '处理失败', none: '处理失败',
 }
 const appealable = new Set(['rejected', 'taken_down', 'limited'])
 
@@ -204,25 +203,7 @@ onMounted(async () => {
 })
 
 function workCard(item: ContentItem): Card {
-  let badge = ''
-  let badgeTone: Card['badgeTone'] = 'muted'
-  if (item.publish_state === 'draft') {
-    badge = '草稿'
-  } else if (item.publish_state === 'scheduled') {
-    badge = '定时发布'
-  } else if (item.review_status === 'pending') {
-    badge = '待审核'
-    badgeTone = 'warn'
-  } else if (appealable.has(item.review_status)) {
-    badge = statusText[item.review_status] || item.review_status
-    badgeTone = 'warn'
-  } else if (item.type === 'video' && item.publish_state !== 'draft' && mediaText[item.media_status || '']) {
-    badge = mediaText[item.media_status || ''] || ''
-    badgeTone = 'warn'
-  } else if (item.review_status === 'approved') {
-    badge = '已通过'
-    badgeTone = 'ok'
-  }
+  const badge = workBadge(item)
   const record = appeals.value[item.id]
   let appealLabel = ''
   if (record) {
@@ -239,8 +220,8 @@ function workCard(item: ContentItem): Card {
     href: item.publish_state === 'draft'
       ? `/publish?draft=${item.id}`
       : cardHref(item.type, item.slug, profile.value?.handle),
-    badge,
-    badgeTone,
+    badge: badge?.text || '',
+    badgeTone: badge?.tone || 'muted',
     appealable: appealable.has(item.review_status) && record?.status !== 'pending',
     appealLabel,
     raw: item,

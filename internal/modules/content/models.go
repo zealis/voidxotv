@@ -17,6 +17,7 @@ var (
 	ErrVisibility   = errors.New("invalid visibility")
 	ErrScheduleSoon = errors.New("scheduled time must be at least 10 minutes ahead")
 	ErrNotDraft     = errors.New("only drafts can be edited")
+	ErrNotPinnable  = errors.New("only own published, approved, public and playable videos can be pinned")
 )
 
 // Content mirrors the contents table; POI stays as raw JSONB.
@@ -32,6 +33,7 @@ type Content struct {
 	ReviewStatus string          `json:"review_status"`
 	ScheduledAt  *time.Time      `json:"scheduled_at,omitempty"`
 	PublishedAt  *time.Time      `json:"published_at,omitempty"`
+	PinnedAt     *time.Time      `json:"pinned_at,omitempty"`
 	POI          json.RawMessage `json:"poi,omitempty"`
 	FeedEligible bool            `json:"feed_eligible"`
 	CreatedAt    time.Time       `json:"created_at"`

@@ -16,6 +16,7 @@ import (
 const contentColumns = `
 	id, slug, author_id, type, title, description, origin, source_url, visibility, publish_state, review_status,
 	COALESCE(scheduled_at, 'epoch'::timestamptz), COALESCE(published_at, 'epoch'::timestamptz),
+	COALESCE(pinned_at, 'epoch'::timestamptz),
 	COALESCE(poi::text, '{}'), COALESCE(duration_ms, 0), feed_eligible,
 	COALESCE(source_fail_count, 0), COALESCE(source_checked_at, 'epoch'::timestamptz),
 	created_at, updated_at`
@@ -193,7 +194,8 @@ func (r *Repository) ListByAuthor(ctx context.Context, authorID int64, limit, of
 		`SELECT `+contentColumns+` FROM contents
 		 WHERE author_id = $1 AND publish_state <> 'deleted'
 		   AND ($4 = '' OR publish_state = $4)
-		 ORDER BY created_at `+direction+`, id `+direction+` LIMIT $2 OFFSET $3`,
+		 ORDER BY (pinned_at IS NOT NULL) DESC, pinned_at DESC NULLS LAST,
+		          created_at `+direction+`, id `+direction+` LIMIT $2 OFFSET $3`,
 		authorID, limit+1, offset, state)
 	if err != nil {
 		return nil, false, fmt.Errorf("list contents: %w", err)
@@ -263,7 +265,7 @@ func (r *Repository) AreMutualFollows(ctx context.Context, a, b int64) (bool, er
 
 func (r *Repository) scan(row pgx.Row) (Content, error) {
 	var content Content
-	var scheduledAt, publishedAt time.Time
+	var scheduledAt, publishedAt, pinnedAt time.Time
 	var poiText string
 	var durationMS int64
 	var failCount int
@@ -271,7 +273,7 @@ func (r *Repository) scan(row pgx.Row) (Content, error) {
 	if err := row.Scan(
 		&content.ID, &content.Slug, &content.AuthorID, &content.Type, &content.Title, &content.Description,
 		&content.Origin, &content.SourceURL, &content.Visibility, &content.PublishState, &content.ReviewStatus,
-		&scheduledAt, &publishedAt, &poiText, &durationMS, &content.FeedEligible,
+		&scheduledAt, &publishedAt, &pinnedAt, &poiText, &durationMS, &content.FeedEligible,
 		&failCount, &checkedAt,
 		&content.CreatedAt, &content.UpdatedAt,
 	); err != nil {
@@ -287,6 +289,10 @@ func (r *Repository) scan(row pgx.Row) (Content, error) {
 	if !publishedAt.IsZero() && publishedAt.Year() > 1970 {
 		value := publishedAt
 		content.PublishedAt = &value
+	}
+	if !pinnedAt.IsZero() && pinnedAt.Year() > 1970 {
+		value := pinnedAt
+		content.PinnedAt = &value
 	}
 	content.POI = json.RawMessage(poiText)
 	content.DurationMS = durationMS

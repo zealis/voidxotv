@@ -179,6 +179,7 @@ func (s *SourceChecker) applyFailure(ctx context.Context, target sourceTarget) (
 	pull := crossed && target.Eligible && target.Approved
 	_, err := s.db.Exec(ctx, `
 		UPDATE contents SET source_fail_count = $2, source_checked_at = now(),
+		pinned_at = CASE WHEN $3 THEN NULL ELSE pinned_at END,
 		feed_eligible = CASE WHEN $3 THEN false ELSE feed_eligible END
 		WHERE id = $1`, target.ID, newFails, pull)
 	return crossed, err

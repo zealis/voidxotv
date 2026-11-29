@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {
-  ElButton, ElCheckbox, ElDatePicker, ElDialog, ElEmpty, ElInput, ElMessage, ElTable, ElTableColumn,
+  ElButton, ElCheckbox, ElDialog, ElEmpty, ElInput, ElMessage, ElTable, ElTableColumn,
 } from 'element-plus'
 import type { AdminReviewItem } from '~/composables/useAdminApi'
 
@@ -19,10 +19,9 @@ const mode = ref<'queue' | 'appeals'>('queue')
 
 const dialog = reactive({
   open: false,
-  action: 'reject' as 'reject' | 'take_down' | 'schedule_take_down',
+  action: 'reject' as 'reject' | 'take_down',
   item: null as AdminReviewItem | null,
   reason: '',
-  unpublishAt: '',
   pending: false,
   error: '',
 })
@@ -61,14 +60,10 @@ async function decide(raw: unknown, action: string, reason = '') {
   const item = raw as AdminReviewItem
   busyId.value = item.content_id
   try {
-    const endpoint = action === 'schedule_take_down'
-      ? `/api/v1/admin/reviews/${item.content_id}/schedule-takedown`
-      : `/api/v1/admin/reviews/${item.content_id}/decision`
-    const body = action === 'schedule_take_down'
-      ? { unpublish_at: new Date(dialog.unpublishAt).toISOString(), reason }
-      : { action, reason }
-    await request(endpoint, { method: 'POST', body, csrf: true })
-    ElMessage.success(action === 'approve' ? '已通过审核' : action === 'schedule_take_down' ? '已安排定时下架' : '已提交处置')
+    await request(`/api/v1/admin/reviews/${item.content_id}/decision`, {
+      method: 'POST', body: { action, reason }, csrf: true,
+    })
+    ElMessage.success(action === 'approve' ? '已通过审核' : '已提交处置')
     await load()
     emit('changed')
   } catch (cause) {
@@ -78,13 +73,12 @@ async function decide(raw: unknown, action: string, reason = '') {
   }
 }
 
-function openReasonDialog(raw: unknown, action: 'reject' | 'take_down' | 'schedule_take_down') {
+function openReasonDialog(raw: unknown, action: 'reject' | 'take_down') {
   const item = raw as AdminReviewItem
   dialog.open = true
   dialog.action = action
   dialog.item = item
   dialog.reason = ''
-  dialog.unpublishAt = ''
   dialog.error = ''
 }
 
@@ -93,13 +87,6 @@ async function confirmReason() {
   if (!dialog.reason.trim()) {
     dialog.error = '驳回与下架必须填写理由，理由会通知作者'
     return
-  }
-  if (dialog.action === 'schedule_take_down') {
-    const at = new Date(dialog.unpublishAt).getTime()
-    if (!Number.isFinite(at) || at < Date.now() + 10 * 60 * 1000) {
-      dialog.error = '定时下架时间至少需要晚于当前时间 10 分钟'
-      return
-    }
   }
   dialog.pending = true
   try {
@@ -127,22 +114,6 @@ async function batchApprove() {
   }
 }
 
-async function cancelTakedown(item: AdminReviewItem) {
-  busyId.value = item.content_id
-  try {
-    await request(`/api/v1/admin/reviews/${item.content_id}/schedule-takedown`, {
-      method: 'DELETE', csrf: true,
-    })
-    ElMessage.success('已取消定时下架')
-    await load()
-    emit('changed')
-  } catch (cause) {
-    ElMessage.error(cause instanceof Error ? cause.message : '取消失败')
-  } finally {
-    busyId.value = null
-  }
-}
-
 function detailLink(raw: unknown): string {
   const item = raw as AdminReviewItem
   return item.type === 'image' ? `/image/${item.slug}` : `/video/${item.slug}`
@@ -152,11 +123,6 @@ function waitLabel(minutes: number): string {
   if (minutes < 60) return `${minutes} 分钟`
   if (minutes < 1440) return `${Math.floor(minutes / 60)} 小时`
   return `${Math.floor(minutes / 1440)} 天`
-}
-
-function scheduleLabel(value?: string): string {
-  if (!value) return ''
-  return new Date(value).toLocaleString('zh-CN', { hour12: false })
 }
 
 // 状态色沿用文档 §4.10 的语义：正向=青，待处理=粉，负向=红。
@@ -242,16 +208,15 @@ const statusText: Record<string, string> = {
       </ElTableColumn>
       <ElTableColumn label="状态" width="150">
         <template #default="scope">
-          <div class="status-stack">
+          <div>
             <AdminStatusTag
-              :text="scope.row.unpublish_at ? '定时下架' : statusText[scope.row.review_status] || scope.row.review_status"
-              :tone="scope.row.unpublish_at ? 'attention' : reviewTone[scope.row.review_status]"
+              :text="statusText[scope.row.review_status] || scope.row.review_status"
+              :tone="reviewTone[scope.row.review_status]"
             />
-            <span v-if="scope.row.unpublish_at" class="sub">{{ scheduleLabel(scope.row.unpublish_at) }}</span>
           </div>
         </template>
       </ElTableColumn>
-      <ElTableColumn label="操作" width="430" fixed="right">
+      <ElTableColumn label="操作" width="310" fixed="right">
         <template #default="scope">
           <div class="row-actions">
             <ElButton
@@ -267,14 +232,6 @@ const statusText: Record<string, string> = {
               v-if="can('reviews:decide')" size="small" type="danger"
               @click="openReasonDialog(scope.row, 'take_down')"
             >下架</ElButton>
-            <ElButton
-              v-if="can('reviews:decide')" size="small" plain
-              @click="openReasonDialog(scope.row, 'schedule_take_down')"
-            >定时下架</ElButton>
-            <ElButton
-              v-if="scope.row.unpublish_at && can('reviews:decide')" size="small"
-              :loading="busyId === scope.row.content_id" @click="cancelTakedown(scope.row as AdminReviewItem)"
-            >取消定时</ElButton>
             <ElButton
               v-if="can('reviews:decide')" size="small" plain
               @click="decide(scope.row, 'limit')"
@@ -306,10 +263,9 @@ const statusText: Record<string, string> = {
           </div>
           <div class="admin-card-tags">
             <AdminStatusTag
-              :text="row.unpublish_at ? '定时下架' : statusText[row.review_status] || row.review_status"
-              :tone="row.unpublish_at ? 'attention' : reviewTone[row.review_status]"
+              :text="statusText[row.review_status] || row.review_status"
+              :tone="reviewTone[row.review_status]"
             />
-            <span v-if="row.unpublish_at" class="sub">{{ scheduleLabel(row.unpublish_at) }}</span>
           </div>
         </header>
         <dl class="admin-card-meta">
@@ -339,14 +295,6 @@ const statusText: Record<string, string> = {
           >下架</ElButton>
           <ElButton
             v-if="can('reviews:decide')" size="small" plain
-            @click="openReasonDialog(row, 'schedule_take_down')"
-          >定时下架</ElButton>
-          <ElButton
-            v-if="row.unpublish_at && can('reviews:decide')" size="small"
-            :loading="busyId === row.content_id" @click="cancelTakedown(row)"
-          >取消定时</ElButton>
-          <ElButton
-            v-if="can('reviews:decide')" size="small" plain
             @click="decide(row, 'limit')"
           >限流</ElButton>
         </div>
@@ -355,20 +303,12 @@ const statusText: Record<string, string> = {
 
     <ElDialog
       v-model="dialog.open"
-      :title="dialog.action === 'reject' ? '驳回作品' : dialog.action === 'schedule_take_down' ? '定时下架作品' : '下架作品'"
+      :title="dialog.action === 'reject' ? '驳回作品' : '下架作品'"
       width="460px"
     >
       <p class="dialog-tip">
-        理由会写入审计日志并通知作者；{{ dialog.action === 'schedule_take_down' ? '到点后自动退出 feed 与落地页。' : dialog.action === 'take_down' ? '下架后立即退出 feed 与落地页。' : '作者可在收到通知后申诉。' }}
+        理由会写入审计日志并通知作者；{{ dialog.action === 'take_down' ? '下架后立即退出 feed 与落地页，7 天后自动清理作品与媒体文件。' : '作者可在收到通知后申诉。' }}
       </p>
-      <ElDatePicker
-        v-if="dialog.action === 'schedule_take_down'"
-        v-model="dialog.unpublishAt"
-        type="datetime"
-        value-format="YYYY-MM-DDTHH:mm:ss"
-        placeholder="选择下架时间"
-        class="schedule-picker"
-      />
       <ElInput
         v-model="dialog.reason" type="textarea" :rows="4" maxlength="200" show-word-limit
         placeholder="请填写具体理由（必填）"
@@ -407,8 +347,6 @@ const statusText: Record<string, string> = {
 }
 .state p { margin: 0; }
 .review-table { --el-table-bg-color: transparent; --el-table-tr-bg-color: transparent; }
-.status-stack { display: grid; gap: 4px; justify-items: start; }
-.schedule-picker { width: 100%; margin-bottom: 12px; }
 :deep(.high-risk) { background: rgba(255, 46, 126, 0.08) !important; }
 .card-lead { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
 .card-lead :deep(.el-checkbox) { margin-right: 0; flex: none; }

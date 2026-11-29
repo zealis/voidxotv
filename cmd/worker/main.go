@@ -99,8 +99,8 @@ func run() error {
 	// 定时发布执行器（§8）：到点的 scheduled 内容转 published 并写 content.published 事件。
 	go content.NewScheduler(db, log).Run(ctx, 30*time.Second)
 
-	// 定时下架：到点后软删除内容、写审核决定 / Outbox / 作者通知。
-	go content.NewTakedownScheduler(db, log).Run(ctx, 30*time.Second)
+	// 下架保留期清理：默认 7 天后物理删除作品记录与媒体对象。
+	go content.NewPurgeRunner(db, store, cfg.ContentPurgeRetentionDays, log).Run(ctx, time.Hour)
 
 	// 去中心化在线地址存活检测（external_direct）：连续失败退推荐流并通知作者。
 	go content.NewSourceChecker(db, log).Run(ctx, 30*time.Minute)

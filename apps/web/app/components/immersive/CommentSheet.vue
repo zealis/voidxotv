@@ -4,6 +4,7 @@
 // 数据全部来自服务端：评论落库后由后端派发评论 / 回复 / @提及 通知（§9.1 互动分组）。
 import { nextTick, reactive, ref, watch } from 'vue'
 import { ApiError, errorMessage } from '~/composables/useApi'
+import { moderationAction } from '~/utils/moderationAction'
 
 interface CommentItem {
   id: number
@@ -350,6 +351,8 @@ function requestRemove(item: { id: number }) {
 }
 
 async function remove(commentId: number) {
+  moreOpen.value = null
+  confirmDelete.value = null
   try {
     await api(`/api/v1/contents/${props.contentId}/comments/${commentId}`, { method: 'DELETE' })
     for (const root of items.value) {
@@ -452,8 +455,8 @@ function when(value: string): string {
   return `${Math.floor(minutes / 1440)} 天前`
 }
 
-function isMine(item: { user_id: number; id: number }): boolean {
-  return !!me.value && item.user_id === me.value.id && item.id > 0
+function actionFor(item: { user_id: number; id: number }) {
+  return moderationAction(me.value?.id || 0, item.user_id, item.id)
 }
 </script>
 
@@ -478,6 +481,27 @@ function isMine(item: { user_id: number; id: number }): boolean {
             <span class="name">
               {{ authorName(comment) }}
               <CreatorBadge v-if="comment.verified_creator" class="name-badge" size="13" />
+              <span v-if="actionFor(comment)" class="more-wrap">
+                <button
+                  type="button" class="action icon-more" :aria-expanded="moreOpen === comment.id"
+                  aria-label="评论操作" title="更多" @click.stop="toggleMore(comment.id)"
+                >
+                  <svg class="dots" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                    <path
+                      fill="currentColor"
+                      d="M14 12a2 2 0 1 1-4 0a2 2 0 0 1 4 0m-7 0a2 2 0 1 1-4 0a2 2 0 0 1 4 0m14 0a2 2 0 1 1-4 0a2 2 0 0 1 4 0"
+                    />
+                  </svg>
+                </button>
+                <div v-if="moreOpen === comment.id" class="more-menu" role="menu" @click.stop>
+                  <button v-if="actionFor(comment) === 'delete'" type="button" role="menuitem" @click="requestRemove(comment)">
+                    <ImIcon name="trash" :size="14" /><span>{{ confirmDelete === comment.id ? '确认删除' : '删除' }}</span>
+                  </button>
+                  <button v-else-if="actionFor(comment) === 'report'" type="button" role="menuitem" @click="openCommentReport(comment.id)">
+                    <ImIcon name="flag" :size="14" /><span>举报</span>
+                  </button>
+                </div>
+              </span>
             </span>
             <p :class="{ pending: comment.pending }">
               <template v-for="(tk, i) in tokens(comment.body)" :key="i">
@@ -501,28 +525,6 @@ function isMine(item: { user_id: number; id: number }): boolean {
                 <ImIcon name="heart" :size="14" :filled="!!comment.liked" />
                 <span class="like-count">{{ formatLike(comment.like_count) }}</span>
               </button>
-              <span class="more-wrap">
-                <button
-                  type="button" class="action icon-more" :aria-expanded="moreOpen === comment.id"
-                  aria-label="更多" title="更多" @click.stop="toggleMore(comment.id)"
-                >
-                  <svg class="dots" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                    <path
-                      fill="currentColor"
-                      d="M14 12a2 2 0 1 1-4 0a2 2 0 0 1 4 0m-7 0a2 2 0 1 1-4 0a2 2 0 0 1 4 0m14 0a2 2 0 1 1-4 0a2 2 0 0 1 4 0"
-                    />
-                  </svg>
-                </button>
-                <div v-if="moreOpen === comment.id" class="more-menu" role="menu" @click.stop>
-                  <button type="button" role="menuitem" @click="openCommentReport(comment.id)">
-                    <ImIcon name="flag" :size="14" /><span>举报</span>
-                  </button>
-                </div>
-              </span>
-              <button
-                v-if="isMine(comment)" type="button" class="action danger"
-                @click="requestRemove(comment)"
-              >{{ confirmDelete === comment.id ? '确认删除' : '删除' }}</button>
             </div>
             <div v-if="comment.reply_count > 0" class="thread">
               <button type="button" class="expand" @click="toggleThread(comment.id)">
@@ -538,6 +540,27 @@ function isMine(item: { user_id: number; id: number }): boolean {
                     <span class="name">
                       {{ authorName(reply) }}
                       <CreatorBadge v-if="reply.verified_creator" class="name-badge" size="12" />
+                      <span v-if="actionFor(reply)" class="more-wrap">
+                        <button
+                          type="button" class="action icon-more" :aria-expanded="moreOpen === reply.id"
+                          aria-label="评论操作" title="更多" @click.stop="toggleMore(reply.id)"
+                        >
+                          <svg class="dots" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+                            <path
+                              fill="currentColor"
+                              d="M14 12a2 2 0 1 1-4 0a2 2 0 0 1 4 0m-7 0a2 2 0 1 1-4 0a2 2 0 0 1 4 0m14 0a2 2 0 1 1-4 0a2 2 0 0 1 4 0"
+                            />
+                          </svg>
+                        </button>
+                        <div v-if="moreOpen === reply.id" class="more-menu" role="menu" @click.stop>
+                          <button v-if="actionFor(reply) === 'delete'" type="button" role="menuitem" @click="requestRemove(reply)">
+                            <ImIcon name="trash" :size="14" /><span>{{ confirmDelete === reply.id ? '确认删除' : '删除' }}</span>
+                          </button>
+                          <button v-else-if="actionFor(reply) === 'report'" type="button" role="menuitem" @click="openCommentReport(reply.id)">
+                            <ImIcon name="flag" :size="14" /><span>举报</span>
+                          </button>
+                        </div>
+                      </span>
                     </span>
                     <p :class="{ pending: reply.pending }">
                       <span v-if="reply.reply_to" class="reply-tag">回复 @{{ reply.reply_to }}</span>
@@ -562,28 +585,6 @@ function isMine(item: { user_id: number; id: number }): boolean {
                         <ImIcon name="heart" :size="14" :filled="!!reply.liked" />
                         <span class="like-count">{{ formatLike(reply.like_count) }}</span>
                       </button>
-                      <span class="more-wrap">
-                        <button
-                          type="button" class="action icon-more" :aria-expanded="moreOpen === reply.id"
-                          aria-label="更多" title="更多" @click.stop="toggleMore(reply.id)"
-                        >
-                          <svg class="dots" viewBox="0 0 24 24" aria-hidden="true" focusable="false">
-                            <path
-                              fill="currentColor"
-                              d="M14 12a2 2 0 1 1-4 0a2 2 0 0 1 4 0m-7 0a2 2 0 1 1-4 0a2 2 0 0 1 4 0m14 0a2 2 0 1 1-4 0a2 2 0 0 1 4 0"
-                            />
-                          </svg>
-                        </button>
-                        <div v-if="moreOpen === reply.id" class="more-menu" role="menu" @click.stop>
-                          <button type="button" role="menuitem" @click="openCommentReport(reply.id)">
-                            <ImIcon name="flag" :size="14" /><span>举报</span>
-                          </button>
-                        </div>
-                      </span>
-                      <button
-                        v-if="isMine(reply)" type="button" class="action danger"
-                        @click="requestRemove(reply)"
-                      >{{ confirmDelete === reply.id ? '确认删除' : '删除' }}</button>
                     </div>
                   </div>
                 </article>
@@ -755,6 +756,12 @@ function isMine(item: { user_id: number; id: number }): boolean {
 /* 更多：三点字形与心形同为 14px。菜单锚在按钮自己的 more-wrap 上，
    不能锚整条 meta——那会把菜单推到评论行最右端，离三点很远。 */
 .more-wrap { position: relative; display: inline-flex; }
+.comment .more-wrap { margin-left: 6px; opacity: 0; transition: opacity 120ms ease; }
+.comment:hover .more-wrap,
+.comment:focus-within .more-wrap { opacity: 1; }
+@media (hover: none) {
+  .comment .more-wrap { opacity: 1; }
+}
 .icon-more { display: grid; place-items: center; padding: 2px; }
 .icon-more .dots { display: block; width: 14px; height: 14px; }
 .more-menu {

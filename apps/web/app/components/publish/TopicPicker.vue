@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 发布页 · 话题标签多选（UI 规范 §8.1 / 技术规范 §4.7）
-// 候选只出 available；自建话题普通名称自动可用，敏感或检测异常进入 pending。
+// 候选只出 available 且已推荐；自建话题普通名称自动可用，敏感或检测异常进入 pending。
 import { errorMessage } from '~/composables/useApi'
 
 interface Topic { id: number; slug: string; name: string; status: 'available' | 'pending' | 'offline' }
