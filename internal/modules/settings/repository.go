@@ -107,68 +107,108 @@ func (r *Repository) UpdateProfile(ctx context.Context, userID int64, displayNam
 	return profile, nil
 }
 
-// BackgroundKey 返回当前自定义背景的对象键；空字符串表示未上传。
-func (r *Repository) BackgroundKey(ctx context.Context, userID int64) (string, error) {
-	var key string
-	if err := r.db.QueryRow(ctx,
-		`SELECT COALESCE(background_key, '') FROM users WHERE id = $1`, userID).Scan(&key); err != nil {
-		return "", fmt.Errorf("settings: background key: %w", err)
+// SwapAvatarKey 原子替换头像键并返回旧键。行锁让并发上传串行化，
+// 每个请求都能删除自己替换下来的对象，避免中间对象成为孤儿。
+func (r *Repository) SwapAvatarKey(ctx context.Context, userID int64, newKey string) (string, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return "", fmt.Errorf("settings: begin avatar swap: %w", err)
 	}
-	return key, nil
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var oldKey string
+	if err := tx.QueryRow(ctx, `
+		SELECT COALESCE(avatar_key, '') FROM users WHERE id = $1 FOR UPDATE`, userID).Scan(&oldKey); err != nil {
+		return "", fmt.Errorf("settings: lock avatar: %w", err)
+	}
+	if _, err := tx.Exec(ctx, `
+		UPDATE users SET avatar_key = NULLIF($2, ''), updated_at = now() WHERE id = $1`,
+		userID, newKey); err != nil {
+		return "", fmt.Errorf("settings: swap avatar: %w", err)
+	}
+	if oldKey != "" && oldKey != newKey {
+		if err := enqueueImageDelete(ctx, tx, oldKey); err != nil {
+			return "", err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", fmt.Errorf("settings: commit avatar swap: %w", err)
+	}
+	return oldKey, nil
 }
 
-// SetBackgroundKey 写入或清空自定义背景键（空串表示回落到预设图）。
-func (r *Repository) SetBackgroundKey(ctx context.Context, userID int64, key string) error {
-	tag, err := r.db.Exec(ctx, `
-		UPDATE users SET background_key = $2, updated_at = now() WHERE id = $1`,
-		userID, key)
+// SwapBackgroundKey 原子替换自定义背景键，并可同时更新预设背景。
+// preset 为 nil 时保持当前预设；newKey 为空表示回落到预设或默认渐变。
+func (r *Repository) SwapBackgroundKey(ctx context.Context, userID int64, newKey string, preset *int) (string, Profile, error) {
+	tx, err := r.db.Begin(ctx)
 	if err != nil {
-		return fmt.Errorf("settings: set background: %w", err)
+		return "", Profile{}, fmt.Errorf("settings: begin background swap: %w", err)
 	}
-	if tag.RowsAffected() == 0 {
-		return pgx.ErrNoRows
+	defer func() { _ = tx.Rollback(ctx) }()
+
+	var oldKey string
+	if err := tx.QueryRow(ctx, `
+		SELECT COALESCE(background_key, '') FROM users WHERE id = $1 FOR UPDATE`, userID).Scan(&oldKey); err != nil {
+		return "", Profile{}, fmt.Errorf("settings: lock background: %w", err)
+	}
+	var profile Profile
+	if err := tx.QueryRow(ctx, `
+		UPDATE users
+		SET background_key = $2,
+		    background_preset = COALESCE($3::smallint, background_preset),
+		    updated_at = now()
+		WHERE id = $1
+		RETURNING handle, display_name, bio, email, COALESCE(avatar_key, ''), role = 'creator', created_at,
+		          background_preset, COALESCE(background_key, '')`,
+		userID, newKey, preset).Scan(
+		&profile.Handle, &profile.DisplayName, &profile.Bio, &profile.Email,
+		&profile.AvatarKey, &profile.VerifiedCreator, &profile.CreatedAt,
+		&profile.BackgroundPreset, &profile.BackgroundKey); err != nil {
+		return "", Profile{}, fmt.Errorf("settings: swap background: %w", err)
+	}
+	if oldKey != "" && oldKey != newKey {
+		if err := enqueueImageDelete(ctx, tx, oldKey); err != nil {
+			return "", Profile{}, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return "", Profile{}, fmt.Errorf("settings: commit background swap: %w", err)
+	}
+	return oldKey, profile, nil
+}
+
+func enqueueImageDelete(ctx context.Context, tx pgx.Tx, key string) error {
+	_, err := tx.Exec(ctx, `
+		INSERT INTO outbox_events (event_key, event_type, payload)
+		VALUES ($1, 'image.delete', jsonb_build_object('key', $2::text))
+		ON CONFLICT (event_key) DO NOTHING`, "image-delete:"+key, key)
+	if err != nil {
+		return fmt.Errorf("settings: enqueue image delete: %w", err)
 	}
 	return nil
 }
 
-// SetBackgroundPreset 切换预设背景（1–5）。preset 为 0 时表示回到默认渐变。
-func (r *Repository) SetBackgroundPreset(ctx context.Context, userID int64, preset int) (Profile, error) {
-	var profile Profile
-	err := r.db.QueryRow(ctx, `
-		UPDATE users
-		SET background_preset = $2, background_key = '', updated_at = now()
-		WHERE id = $1
-		RETURNING handle, display_name, bio, email, COALESCE(avatar_key, ''), created_at,
-		          background_preset, COALESCE(background_key, '')`,
-		userID, preset).Scan(&profile.Handle, &profile.DisplayName, &profile.Bio,
-		&profile.Email, &profile.AvatarKey, &profile.CreatedAt,
-		&profile.BackgroundPreset, &profile.BackgroundKey)
-	if err != nil {
-		return Profile{}, fmt.Errorf("settings: set background preset: %w", err)
+func (r *Repository) EnqueueImageDelete(ctx context.Context, key string) error {
+	if key == "" {
+		return nil
 	}
-	return profile, nil
+	_, err := r.db.Exec(ctx, `
+		INSERT INTO outbox_events (event_key, event_type, payload)
+		VALUES ($1, 'image.delete', jsonb_build_object('key', $2::text))
+		ON CONFLICT (event_key) DO NOTHING`, "image-delete:"+key, key)
+	if err != nil {
+		return fmt.Errorf("settings: enqueue image delete: %w", err)
+	}
+	return nil
 }
 
-// AvatarKey 返回当前头像对象键；空字符串表示未设置。
-func (r *Repository) AvatarKey(ctx context.Context, userID int64) (string, error) {
-	var key string
-	if err := r.db.QueryRow(ctx,
-		`SELECT COALESCE(avatar_key, '') FROM users WHERE id = $1`, userID).Scan(&key); err != nil {
-		return "", fmt.Errorf("settings: avatar key: %w", err)
-	}
-	return key, nil
-}
-
-// SetAvatar 写入或清空头像键（空串表示恢复默认头像）。
-func (r *Repository) SetAvatar(ctx context.Context, userID int64, key string) error {
-	tag, err := r.db.Exec(ctx, `
-		UPDATE users SET avatar_key = NULLIF($2, ''), updated_at = now() WHERE id = $1`,
-		userID, key)
+func (r *Repository) MarkImageDeleteDone(ctx context.Context, key string) error {
+	_, err := r.db.Exec(ctx, `
+		UPDATE outbox_events
+		SET status = 'done', processed_at = now(), last_error = NULL
+		WHERE event_key = $1 AND event_type = 'image.delete'`, "image-delete:"+key)
 	if err != nil {
-		return fmt.Errorf("settings: set avatar: %w", err)
-	}
-	if tag.RowsAffected() == 0 {
-		return pgx.ErrNoRows
+		return fmt.Errorf("settings: mark image delete done: %w", err)
 	}
 	return nil
 }

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http/httptest"
 	"os"
+	"slices"
 	"testing"
 	"time"
 
@@ -46,9 +47,38 @@ func TestCreatorPagination(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	var badID int64
+	if err := db.QueryRow(ctx, `
+		INSERT INTO contents (slug,author_id,type,title,description,origin,visibility,publish_state,review_status,feed_eligible,recommend_eligible,published_at)
+		VALUES ($1,$2,'video','坏条目','无播放产物','uploaded','public','published','approved',true,true,now())
+		RETURNING id`,
+		fmt.Sprintf("creator-page-%d-bad", suffix), userID).Scan(&badID); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.Query(ctx, `
+		SELECT id FROM contents
+		WHERE author_id=$1 AND origin='external_direct'
+		ORDER BY id DESC`, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	expectedIDs := make([]int64, 0, 26)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		expectedIDs = append(expectedIDs, id)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		t.Fatal(err)
+	}
+	rows.Close()
 
 	contentService := content.NewService(content.NewRepository(db))
-	playbackHandler := playback.NewHandler(nil, nil, contentService, nil, true, slog.Default())
+	playbackHandler := playback.NewHandler(playback.NewRepository(db), nil, contentService, nil, true, slog.Default())
 	handler := &Handler{repo: NewRepository(db), content: contentService, playback: playbackHandler, log: slog.Default()}
 	request := httptest.NewRequest("GET", "/api/v1/creators/"+handle+"?limit=24", nil)
 	request.SetPathValue("handle", handle)
@@ -88,5 +118,28 @@ func TestCreatorPagination(t *testing.T) {
 	}
 	if len(second.Data.Items) != 2 || second.Data.NextCursor != nil {
 		t.Fatalf("second page items=%d next=%v", len(second.Data.Items), second.Data.NextCursor)
+	}
+	actualIDs := make([]int64, 0, len(first.Data.Items)+len(second.Data.Items))
+	for _, item := range first.Data.Items {
+		actualIDs = append(actualIDs, item.ID)
+	}
+	for _, item := range second.Data.Items {
+		actualIDs = append(actualIDs, item.ID)
+	}
+	if len(expectedIDs) != 26 {
+		t.Fatalf("expected valid contents=%d", len(expectedIDs))
+	}
+	if !slices.Equal(actualIDs, expectedIDs) {
+		t.Fatalf("paginated ids=%v expected=%v", actualIDs, expectedIDs)
+	}
+	seen := make(map[int64]struct{}, len(actualIDs))
+	for _, id := range actualIDs {
+		if id == badID {
+			t.Fatalf("unplayable content %d returned", badID)
+		}
+		if _, exists := seen[id]; exists {
+			t.Fatalf("duplicate content id %d across pages", id)
+		}
+		seen[id] = struct{}{}
 	}
 }

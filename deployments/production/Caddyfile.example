@@ -1,0 +1,81 @@
+# 夜街 Caddy 配置：替代 nginx.conf.example。
+# 用法：复制为 /etc/caddy/Caddyfile，替换 example.com 后执行：
+#   caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+#   caddy reload --config /etc/caddy/Caddyfile --adapter caddyfile
+# 同机部署时 upstream 使用 127.0.0.1；容器部署时改为 web:3000 / api:18080。
+# request_body 的 max_size 需要 Caddy 2.10+。
+
+example.com {
+	encode zstd gzip
+
+	# 与 BFF 上限一致：最大 8 MiB 单图 + 1 MiB multipart 开销。
+	request_body {
+		max_size 9MB
+	}
+
+	# 隐藏文件、源码、配置、迁移与运维目录不对外；ACME 挑战路径除外。
+	@sensitive {
+		not path /.well-known/acme-challenge/*
+		path /.* /compose /compose.yaml /compose.yml /docker-compose /docker-compose.yaml /docker-compose.yml
+		path /go.mod /go.sum /package-lock.json /yarn.lock /pnpm-lock.yaml /package.json
+		path /migrations/* /deployments/* /scripts/* /bin/* /data/* /tests/* /设计文档/* /参考资料/*
+	}
+
+	@local remote_ip 127.0.0.1/8 ::1/128
+	@trace method TRACE
+
+	# 按顺序路由；respond 会终止后续处理。
+	route {
+		respond @sensitive 404 "Not Found"
+		respond @trace 405 "Method Not Allowed"
+
+		# 健康检查与指标只允许本机。应用层还会拒绝带代理头的请求，
+		# 因此本地探针转发前删除 Caddy 默认添加的代理头。
+		handle /health/* {
+			@notLocal not remote_ip 127.0.0.1/8 ::1/128
+			respond @notLocal 404 "Not Found"
+			reverse_proxy @local 127.0.0.1:18080 {
+				header_up -X-Forwarded-For
+				header_up -X-Forwarded-Proto
+				header_up -X-Forwarded-Host
+				header_up -X-Real-IP
+				header_up -Forwarded
+			}
+		}
+
+		handle /metrics {
+			@notLocal not remote_ip 127.0.0.1/8 ::1/128
+			respond @notLocal 404 "Not Found"
+			reverse_proxy @local 127.0.0.1:18080 {
+				header_up -X-Forwarded-For
+				header_up -X-Forwarded-Proto
+				header_up -X-Forwarded-Host
+				header_up -X-Real-IP
+				header_up -Forwarded
+			}
+		}
+
+		# 可选：后台只允许办公网访问。取消注释并替换网段。
+		# handle /admin /admin/* {
+		# 	@denied not remote_ip 203.0.113.0/24
+		# 	respond @denied 403 "Forbidden"
+		# 	reverse_proxy 127.0.0.1:3000 {
+		# 		header_up X-Real-IP {remote_host}
+		# 	}
+		# }
+
+		# API 直走 Go，生产链路不经过 Nuxt BFF。
+		handle /api/* {
+			reverse_proxy 127.0.0.1:18080 {
+				header_up X-Real-IP {remote_host}
+			}
+		}
+
+		# 页面走 Nuxt。
+		handle {
+			reverse_proxy 127.0.0.1:3000 {
+				header_up X-Real-IP {remote_host}
+			}
+		}
+	}
+}

@@ -62,6 +62,7 @@ const bio = ref('')
 // 头像：选完即上传，成功后用服务端返回的版本化地址覆盖预览。
 const avatarUrl = ref('')
 const avatarPreview = ref('')
+const avatarInput = ref<HTMLInputElement | null>(null)
 const avatarBusy = ref(false)
 // 移除头像走统一二次确认弹窗：确认后仍需密码 step-up（服务端闸门）。
 const avatarConfirming = ref(false)
@@ -72,8 +73,10 @@ const quietEnd = ref(480)
 // 主页背景：5 张预设 + 一张自定义上传图（上传优先，移除后回落到预设）。
 const backgroundPreset = ref(0)
 const backgroundUrl = ref('')
+const backgroundInput = ref<HTMLInputElement | null>(null)
 const backgroundBusy = ref(false)
 const backgroundChoices = Array.from({ length: BACKGROUND_PRESET_COUNT }, (_, i) => i + 1)
+const backgroundTabstop = computed(() => !backgroundUrl.value && backgroundPreset.value > 0 ? backgroundPreset.value : 1)
 
 // 随机头像 6 选 1：预览走同源代理，选定后才由后端下载并存进头像体系。
 const randomAvatarOpen = ref(false)
@@ -265,6 +268,33 @@ async function pickBackgroundPreset(preset: number) {
   } finally {
     backgroundBusy.value = false
   }
+}
+
+async function onBackgroundKeydown(event: KeyboardEvent, current: number) {
+  let next = current
+  switch (event.key) {
+    case 'ArrowRight':
+    case 'ArrowDown':
+      next = current % backgroundChoices.length + 1
+      break
+    case 'ArrowLeft':
+    case 'ArrowUp':
+      next = (current - 2 + backgroundChoices.length) % backgroundChoices.length + 1
+      break
+    case 'Home':
+      next = 1
+      break
+    case 'End':
+      next = backgroundChoices.length
+      break
+    default:
+      return
+  }
+  event.preventDefault()
+  const group = (event.currentTarget as HTMLElement | null)?.parentElement
+  await pickBackgroundPreset(next)
+  await nextTick()
+  group?.querySelectorAll<HTMLButtonElement>('[role="radio"]')[next - 1]?.focus()
 }
 
 async function onBackgroundPick(event: Event) {
@@ -637,13 +667,14 @@ onBeforeUnmount(() => {
               <img v-if="avatarPreview || avatarUrl" :src="avatarPreview || avatarUrl" alt="当前头像" />
               <span v-else class="avatar-fallback">{{ (displayName || profile?.handle || '我').slice(0, 1) }}</span>
             </span>
-            <label class="avatar-btn">
-              {{ avatarBusy ? '处理中…' : '更换头像' }}
-              <input
-                type="file" accept="image/png,image/jpeg,image/webp" hidden
-                :disabled="avatarBusy || loading" @change="onAvatarPick"
-              />
-            </label>
+            <button
+              type="button" class="avatar-btn"
+              :disabled="avatarBusy || loading" @click="avatarInput?.click()"
+            >{{ avatarBusy ? '处理中…' : '更换头像' }}</button>
+            <input
+              ref="avatarInput" type="file" accept="image/png,image/jpeg,image/webp" hidden
+              :disabled="avatarBusy || loading" @change="onAvatarPick"
+            />
             <button
               v-if="!avatarBusy" type="button" class="avatar-btn ghost"
               @click="openRandomAvatar"
@@ -665,20 +696,24 @@ onBeforeUnmount(() => {
                 v-for="n in backgroundChoices" :key="n" type="button" class="background-thumb"
                 :class="{ on: !backgroundUrl && backgroundPreset === n }"
                 :style="{ backgroundImage: `url(${presetBackgroundUrl(n)})` }"
-                :aria-pressed="!backgroundUrl && backgroundPreset === n"
+                role="radio"
+                :aria-checked="!backgroundUrl && backgroundPreset === n"
+                :tabindex="n === backgroundTabstop ? 0 : -1"
                 :aria-label="`预设背景 ${n}`"
                 :disabled="backgroundBusy || loading"
                 @click="pickBackgroundPreset(n)"
+                @keydown="onBackgroundKeydown($event, n)"
               />
             </div>
             <div class="background-actions">
-              <label class="avatar-btn">
-                {{ backgroundBusy ? '处理中…' : '上传图片' }}
-                <input
-                  type="file" accept="image/png,image/jpeg,image/webp" hidden
-                  :disabled="backgroundBusy || loading" @change="onBackgroundPick"
-                />
-              </label>
+              <button
+                type="button" class="avatar-btn"
+                :disabled="backgroundBusy || loading" @click="backgroundInput?.click()"
+              >{{ backgroundBusy ? '处理中…' : '上传图片' }}</button>
+              <input
+                ref="backgroundInput" type="file" accept="image/png,image/jpeg,image/webp" hidden
+                :disabled="backgroundBusy || loading" @change="onBackgroundPick"
+              />
               <button
                 v-if="backgroundUrl" type="button" class="avatar-btn ghost"
                 :disabled="backgroundBusy" @click="removeBackground"

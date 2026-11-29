@@ -37,18 +37,12 @@ func (h *Handler) SetRandomAvatar(ctx context.Context, userID int64, seed string
 	if err := h.store.PutBytes(ctx, key, webp, "image/webp", avatar.CacheHeader); err != nil {
 		return "", ErrStorageDown
 	}
-	old, err := h.repo.AvatarKey(ctx, userID)
+	oldKey, err := h.repo.SwapAvatarKey(ctx, userID, key)
 	if err != nil {
-		_ = h.store.Remove(ctx, key)
+		h.removeImage(ctx, key)
 		return "", err
 	}
-	if err := h.repo.SetAvatar(ctx, userID, key); err != nil {
-		_ = h.store.Remove(ctx, key)
-		return "", err
-	}
-	if old != "" {
-		_ = h.store.Remove(ctx, old)
-	}
+	h.removeImage(ctx, oldKey)
 	return h.avatarURL(ctx, key), nil
 }
 

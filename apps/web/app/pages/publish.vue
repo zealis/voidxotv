@@ -4,6 +4,7 @@ useSeoMeta({ robots: 'noindex,nofollow' })
 // 视频字节由浏览器经预签名 URL 直传对象存储，不经过 Go API 或 Nuxt。
 // 链路：票据 → 分片 PUT(ETag) → 幂等完成 → Worker 转码 → 填写元数据 → 发布 → 播放签名。
 import { canWriteContentLabels, contentLabelPatch, type ContentLabel, type ContentLabelHydration } from '~/composables/useFeed'
+import { runIndependentSteps } from '~/utils/draftRestore'
 interface Me { user_id: number; handle: string; roles: string[] }
 interface Profile { handle: string; display_name: string; avatar_url: string }
 interface PresignedPart { part_number: number; url: string }
@@ -45,6 +46,8 @@ const scheduledAt = ref('')
 // §8.1 字段规格：话题标签、POI；§6.1：草稿自动保存（防抖）与复用。
 interface POIValue { name: string; address: string }
 const topicIds = ref<number[]>([])
+const topicHydration = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
+const topicsBlocked = computed(() => !!draftId.value && topicHydration.value !== 'ready')
 const labelOptions = ref<ContentLabel[]>([])
 const labelSlug = ref('')
 const labelsLoading = ref(false)
@@ -216,6 +219,32 @@ function retryDraftLabels() {
   if (draftId.value) void loadDraftLabels(draftId.value)
 }
 
+async function loadDraftTopics(id: number) {
+  topicHydration.value = 'loading'
+  try {
+    const topics = await api<{ items: Array<{ id: number; slug: string; name: string; status: string }> }>(
+      `/api/v1/contents/${id}/topics`,
+    )
+    if (draftId.value !== id) return
+    topicPickerRef.value?.hydrate(topics.items || [])
+    topicIds.value = (topics.items || []).map((item) => item.id)
+    topicHydration.value = 'ready'
+  } catch (error) {
+    if (draftId.value === id) topicHydration.value = 'error'
+    throw error
+  }
+}
+
+async function retryDraftTopics() {
+  if (!draftId.value || topicHydration.value !== 'error') return
+  try {
+    await loadDraftTopics(draftId.value)
+    draftStatus.value = '话题已恢复'
+  } catch {
+    draftStatus.value = '话题恢复失败，请稍后重试'
+  }
+}
+
 onMounted(async () => {
   void loadLabelOptions()
   me.value = await getMe()
@@ -264,6 +293,10 @@ async function saveDraft(force = false): Promise<boolean> {
     draftStatus.value = draftLabelError.value || '正在读取自主声明，请稍候…'
     return false
   }
+  if (topicsBlocked.value) {
+    draftStatus.value = topicHydration.value === 'loading' ? '正在读取话题，请稍候…' : '话题恢复失败，请重试后再保存或发布'
+    return false
+  }
   const hasContent = title.value.trim() || description.value.trim()
     || topicIds.value.length || labelSlug.value.trim() || (mode.value === 'image' && galleryState.value.count > 0)
     || (decentralized && !!sourceLink.value.trim())
@@ -289,6 +322,7 @@ async function saveDraft(force = false): Promise<boolean> {
       })
       draftId.value = created.id
       labelHydration.value = 'ready'
+      topicHydration.value = 'ready'
     }
     await api(`/api/v1/contents/${draftId.value}`, { method: 'PATCH', body: draftPayload() })
     await api(`/api/v1/contents/${draftId.value}/topics`, {
@@ -343,21 +377,27 @@ async function restoreDraft() {
     visibility.value = draft.visibility || 'public'
     if (draft.poi?.name) poi.value = { name: draft.poi.name, address: draft.poi.address || '' }
     if (draft.scheduled_at) scheduledAt.value = draft.scheduled_at
-    const topics = await api<{ items: Array<{ id: number; slug: string; name: string; status: string }> }>(
-      `/api/v1/contents/${draft.id}/topics`,
-    )
-    topicPickerRef.value?.hydrate(topics.items || [])
-    topicIds.value = (topics.items || []).map((item) => item.id)
-    if (mode.value === 'image') {
-      const images = await api<{ items: GalleryItem[] }>(`/api/v1/contents/${draft.id}/images`)
-      await nextTick()
-      galleryRef.value?.hydrate(images.items || [])
-    }
+    const restoreFailures = await runIndependentSteps([
+      {
+        name: '话题',
+        run: () => loadDraftTopics(draft.id),
+      },
+      {
+        name: '图集',
+        run: async () => {
+          if (mode.value !== 'image') return
+          const images = await api<{ items: GalleryItem[] }>(`/api/v1/contents/${draft.id}/images`)
+          await nextTick()
+          galleryRef.value?.hydrate(images.items || [])
+        },
+      },
+    ])
     if (mode.value === 'decentralized' && sourceLink.value.trim()) void probeLink()
     await loadDraftLabels(draft.id)
-    draftStatus.value = labelHydration.value === 'error'
-      ? '自主声明读取失败，请重新加载后再保存或发布'
-      : statusText
+    const restoreMessages = [statusText]
+    if (restoreFailures.length) restoreMessages.push(`${restoreFailures.join('、')}恢复失败，请稍后重试`)
+    if (labelHydration.value === 'error') restoreMessages.push('自主声明读取失败，请重新加载后再保存或发布')
+    draftStatus.value = restoreMessages.filter(Boolean).join('；')
   } catch { /* 没有草稿或暂不可用时保持空白编辑态 */ }
   finally {
     await nextTick()
@@ -382,6 +422,7 @@ async function setMode(next: PublishMode) {
   // 旧草稿保留在草稿箱，不会丢数据。
   if (draftId.value) {
     draftId.value = null
+    topicHydration.value = 'idle'
     draftStatus.value = '已切换发布模式，接下来会保存为一条新草稿'
   }
   galleryRef.value?.reset()
@@ -523,6 +564,7 @@ function onFileChange(event: Event) {
   publishedSlug.value = ''
   publishedReview.value = ''
   draftId.value = 0
+  topicHydration.value = 'idle'
   stage.value = '待上传'
   progress.value = 0
   logs.value = []
@@ -585,6 +627,10 @@ async function submit() {
   if (scheduleError) { errorText.value = scheduleError; return }
   if (labelsBlocked.value) {
     errorText.value = draftLabelError.value || '正在读取自主声明，请稍候再发布'
+    return
+  }
+  if (topicsBlocked.value) {
+    errorText.value = '话题恢复失败，请重试后再发布'
     return
   }
   if (mode.value === 'image') { await submitGallery(); return }
@@ -958,7 +1004,12 @@ async function signOut() {
         </label>
         <div class="field">
           <span>话题标签 <em>{{ topicIds.length }}/8</em></span>
-          <TopicPicker ref="topicPickerRef" v-model="topicIds" :disabled="busy" />
+          <TopicPicker ref="topicPickerRef" v-model="topicIds" :disabled="busy || topicsBlocked" />
+          <button
+            v-if="topicHydration === 'error'"
+            class="topic-retry" type="button" :disabled="busy"
+            @click="retryDraftTopics"
+          >话题读取失败，重新加载</button>
         </div>
 
         <h2 class="form-section">发布设置</h2>
@@ -979,12 +1030,12 @@ async function signOut() {
         <div class="publish-actions">
           <button
             class="secondary" type="button"
-            :disabled="busy || savingDraft || labelsBlocked || (mode === 'decentralized' && probeState !== 'ok')"
+            :disabled="busy || savingDraft || labelsBlocked || topicsBlocked || (mode === 'decentralized' && probeState !== 'ok')"
             @click="saveDraft(true)"
           >{{ savingDraft ? '保存中…' : '存为草稿' }}</button>
           <button
             class="primary" type="button"
-            :disabled="busy || labelsBlocked || (mode === 'decentralized' ? probeState !== 'ok' : (mode === 'video' ? !file : !galleryState.valid))"
+            :disabled="busy || labelsBlocked || topicsBlocked || (mode === 'decentralized' ? probeState !== 'ok' : (mode === 'video' ? !file : !galleryState.valid))"
             @click="submit"
           >
             {{ busy ? busyLabel : (mode === 'image' ? '发布图集' : '发布') }}
@@ -1176,6 +1227,8 @@ summary { cursor: pointer; color: var(--vp-tool-text-2); }
   color: var(--vp-tool-text); outline: none; resize: vertical; font-family: inherit;
 }
 .field input:focus, .field textarea:focus, .field select:focus { border-color: var(--vp-tool-accent-ink); }
+.topic-retry { justify-self: start; padding: 6px 9px; border: 1px solid var(--vp-tool-border-strong); border-radius: 8px; background: transparent; color: var(--vp-tool-danger-ink); font: inherit; cursor: pointer; }
+.topic-retry:disabled { opacity: .55; cursor: not-allowed; }
 /* 主按钮用 M16 校验过的强调色对：白字在亮粉底上只有 3.53:1，改用近黑字。 */
 .primary { width: 100%; margin-top: 6px; padding: 12px; border: 0; border-radius: 10px; background: var(--vp-tool-accent); color: var(--vp-tool-on-accent); font-weight: 600; cursor: pointer; font-family: inherit; }
 .primary:disabled { opacity: .55; cursor: not-allowed; }

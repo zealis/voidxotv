@@ -19,6 +19,9 @@ server {
     ssl_certificate     /etc/letsencrypt/live/example.com/fullchain.pem;
     ssl_certificate_key /etc/letsencrypt/live/example.com/privkey.pem;
 
+    # 与 BFF 上限一致：最大 8 MiB 单图 + 1 MiB multipart 开销。
+    client_max_body_size 9m;
+
     # 1) 隐藏文件 / 源码 / 配置 / 迁移脚本一律不对外
     location ~ /\.(?!well-known) { return 404; }
     location ~* ^/(compose|docker-compose)\.ya?ml$ { return 404; }

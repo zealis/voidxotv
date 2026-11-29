@@ -20,7 +20,6 @@ import (
 	"github.com/yejie/voidxotv/internal/platform/httpserver"
 	"github.com/yejie/voidxotv/internal/platform/httpx"
 	"github.com/yejie/voidxotv/internal/platform/imageproc"
-	"github.com/yejie/voidxotv/internal/platform/objectstore"
 	"github.com/yejie/voidxotv/internal/platform/ratelimit"
 )
 
@@ -39,12 +38,18 @@ var (
 	ErrStorageDown   = errors.New("对象存储暂不可用，请稍后再试")
 )
 
+type ImageStore interface {
+	PutBytes(ctx context.Context, key string, data []byte, contentType, cacheControl string) error
+	Remove(ctx context.Context, key string) error
+	MediaURL(ctx context.Context, key string) (string, error)
+}
+
 type Handler struct {
 	repo *Repository
 	auth *auth.Handler
 	log  *slog.Logger
 	// 头像走对象存储；S3 在 cmd/api 里是可选启动的，用 setter 注入。
-	store *objectstore.Store
+	store ImageStore
 	// 会话存储用于改密后吊销全部会话；用 setter 注入避免构造函数扩散。
 	sessions *auth.SessionStore
 	// rate 是写接口限流（头像 / 资料），未注入时不限制。
@@ -61,7 +66,7 @@ func NewHandler(repo *Repository, authHandler *auth.Handler, log *slog.Logger) *
 }
 
 // SetImageStore 注入对象存储；未注入时头像接口返回 503，其余资料功能不受影响。
-func (h *Handler) SetImageStore(store *objectstore.Store) { h.store = store }
+func (h *Handler) SetImageStore(store ImageStore) { h.store = store }
 
 // SetSessions 注入会话存储；未注入时改密仍生效，只是不吊销其他会话（仅测试环境）。
 func (h *Handler) SetSessions(store *auth.SessionStore) { h.sessions = store }
@@ -191,14 +196,20 @@ func (h *Handler) patchProfile(w http.ResponseWriter, r *http.Request) {
 	var err error
 	if request.DisplayName == nil && request.Bio == nil {
 		// 只改背景：这一步会把自定义图清掉（选预设即代表不用自定义）。
-		profile, err = h.repo.SetBackgroundPreset(ctx, principal.UserID, *request.BackgroundPreset)
+		var oldKey string
+		oldKey, profile, err = h.repo.SwapBackgroundKey(ctx, principal.UserID, "", request.BackgroundPreset)
+		if err == nil {
+			h.removeImage(ctx, oldKey)
+		}
 	} else {
 		profile, err = h.repo.UpdateProfile(ctx, principal.UserID, request.DisplayName, request.Bio)
 		if err == nil && request.BackgroundPreset != nil {
+			var oldKey string
 			var next Profile
-			next, err = h.repo.SetBackgroundPreset(ctx, principal.UserID, *request.BackgroundPreset)
+			oldKey, next, err = h.repo.SwapBackgroundKey(ctx, principal.UserID, "", request.BackgroundPreset)
 			if err == nil {
 				profile = next
+				h.removeImage(ctx, oldKey)
 			}
 		}
 	}
@@ -409,19 +420,13 @@ func (h *Handler) uploadAvatar(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, ErrStorageDown)
 		return
 	}
-	old, err := h.repo.AvatarKey(ctx, principal.UserID)
-	if err == nil {
-		err = h.repo.SetAvatar(ctx, principal.UserID, key)
-	}
+	oldKey, err := h.repo.SwapAvatarKey(ctx, principal.UserID, key)
 	if err != nil {
-		// 写库失败要把刚写入的对象清掉，避免留下无人引用的孤儿。
-		_ = h.store.Remove(ctx, key)
+		h.removeImage(ctx, key)
 		h.fail(w, r, err)
 		return
 	}
-	if old != "" {
-		_ = h.store.Remove(ctx, old)
-	}
+	h.removeImage(ctx, oldKey)
 	httpserver.JSON(w, http.StatusOK, map[string]any{
 		"avatar_url": h.avatarURL(ctx, key), "resized": resized,
 	})
@@ -434,18 +439,12 @@ func (h *Handler) deleteAvatar(w http.ResponseWriter, r *http.Request) {
 	}
 	principal, _ := auth.PrincipalFromContext(r.Context())
 	ctx := r.Context()
-	old, err := h.repo.AvatarKey(ctx, principal.UserID)
+	oldKey, err := h.repo.SwapAvatarKey(ctx, principal.UserID, "")
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	if err := h.repo.SetAvatar(ctx, principal.UserID, ""); err != nil {
-		h.fail(w, r, err)
-		return
-	}
-	if old != "" && h.store != nil {
-		_ = h.store.Remove(ctx, old)
-	}
+	h.removeImage(ctx, oldKey)
 	httpserver.JSON(w, http.StatusOK, map[string]any{"avatar_url": ""})
 }
 
@@ -494,18 +493,13 @@ func (h *Handler) uploadBackground(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, ErrStorageDown)
 		return
 	}
-	old, err := h.repo.BackgroundKey(ctx, principal.UserID)
-	if err == nil {
-		err = h.repo.SetBackgroundKey(ctx, principal.UserID, key)
-	}
+	oldKey, _, err := h.repo.SwapBackgroundKey(ctx, principal.UserID, key, nil)
 	if err != nil {
-		_ = h.store.Remove(ctx, key)
+		h.removeImage(ctx, key)
 		h.fail(w, r, err)
 		return
 	}
-	if old != "" {
-		_ = h.store.Remove(ctx, old)
-	}
+	h.removeImage(ctx, oldKey)
 	httpserver.JSON(w, http.StatusOK, map[string]any{"background_url": h.backgroundURL(ctx, key)})
 }
 
@@ -513,19 +507,40 @@ func (h *Handler) uploadBackground(w http.ResponseWriter, r *http.Request) {
 func (h *Handler) deleteBackground(w http.ResponseWriter, r *http.Request) {
 	principal, _ := auth.PrincipalFromContext(r.Context())
 	ctx := r.Context()
-	old, err := h.repo.BackgroundKey(ctx, principal.UserID)
+	oldKey, _, err := h.repo.SwapBackgroundKey(ctx, principal.UserID, "", nil)
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	if err := h.repo.SetBackgroundKey(ctx, principal.UserID, ""); err != nil {
-		h.fail(w, r, err)
+	h.removeImage(ctx, oldKey)
+	httpserver.JSON(w, http.StatusOK, map[string]any{"background_url": ""})
+}
+
+func (h *Handler) removeImage(ctx context.Context, key string) {
+	if key == "" {
 		return
 	}
-	if old != "" && h.store != nil {
-		_ = h.store.Remove(ctx, old)
+	cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+	defer cancel()
+	if err := h.repo.EnqueueImageDelete(cleanupCtx, key); err != nil {
+		h.log.Warn("settings: enqueue stale image cleanup", "key", key, "error", err)
 	}
-	httpserver.JSON(w, http.StatusOK, map[string]any{"background_url": ""})
+	if h.store == nil {
+		return
+	}
+	var removeErr error
+	for attempt := 0; attempt < 3; attempt++ {
+		if removeErr = h.store.Remove(cleanupCtx, key); removeErr == nil {
+			break
+		}
+	}
+	if removeErr == nil {
+		if err := h.repo.MarkImageDeleteDone(cleanupCtx, key); err != nil {
+			h.log.Warn("settings: mark image cleanup done", "key", key, "error", err)
+		}
+		return
+	}
+	h.log.Warn("settings: stale image cleanup deferred", "key", key, "error", removeErr)
 }
 
 func (h *Handler) fail(w http.ResponseWriter, r *http.Request, err error) {
@@ -533,7 +548,7 @@ func (h *Handler) fail(w http.ResponseWriter, r *http.Request, err error) {
 	switch {
 	case errors.Is(err, httpserver.ErrInvalidJSON):
 		httpserver.Error(w, http.StatusBadRequest, "invalid_json", "请求体不合法", requestID)
-	case errors.Is(err, ErrInvalidInput), errors.Is(err, ErrBadAvatar):
+	case errors.Is(err, ErrInvalidInput), errors.Is(err, ErrBadAvatar), errors.Is(err, ErrBadBackground):
 		httpserver.Error(w, http.StatusBadRequest, "invalid_input", err.Error(), requestID)
 	case errors.Is(err, ErrStorageDown):
 		httpserver.Error(w, http.StatusServiceUnavailable, "storage_unavailable", err.Error(), requestID)

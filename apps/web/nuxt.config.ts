@@ -126,6 +126,7 @@ export default defineNuxtConfig({
     // 搜索为动态 SSR 且响应含个性化状态，禁止任何共享缓存（§9.2 / §10.6）。
     '/search': { ssr: true, cache: false, headers: { 'Cache-Control': 'private, no-store' } },
     '/login': { ssr: true, cache: false },
+    '/licenses': pageCache(3600),
     // 私有页面禁止进入公共 CDN 缓存。
     '/me': { ssr: true, headers: { 'Cache-Control': 'private, no-store' } },
     '/me/**': { ssr: true, headers: { 'Cache-Control': 'private, no-store' } },

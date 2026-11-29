@@ -14,6 +14,7 @@ import (
 	"github.com/yejie/voidxotv/internal/modules/delivery"
 	"github.com/yejie/voidxotv/internal/modules/email"
 	"github.com/yejie/voidxotv/internal/modules/imports"
+	"github.com/yejie/voidxotv/internal/modules/settings"
 	"github.com/yejie/voidxotv/internal/modules/stats"
 	"github.com/yejie/voidxotv/internal/modules/transcode"
 	"github.com/yejie/voidxotv/internal/platform/buildinfo"
@@ -87,6 +88,9 @@ func run() error {
 			}
 		}
 	}()
+
+	// 头像/背景旧对象清理：请求内即时删除失败时，由 Outbox 在独立上下文中补偿重试。
+	go settings.NewCleanupRunner(db, store, cfg.OutboxMaxAttempts, log).Run(ctx, 5*time.Second)
 
 	// M4：统计聚合（5 分钟）与远程导入 Worker 与转码/Delivery 同进程并行。
 	go stats.NewAggregator(db, cacheStore.Client(), log).Run(ctx, cfg.StatsInterval)

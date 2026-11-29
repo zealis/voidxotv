@@ -88,7 +88,8 @@ curl -fsS http://127.0.0.1:18080/health/live
   透传客户端发来的头；`X-Real-IP` 不参与判断（§11.6）。
 - **暴露面收敛**：对外只开 80 / 443；`api` 只绑 `127.0.0.1:18080`，
   Postgres / Redis / S3 **不要加 `ports:`**（只留在 compose 内部网络）。
-  反代示例见 `deployments/production/nginx.conf.example`：deny 一切以点开头的路径
+  反代示例见 `deployments/production/nginx.conf.example` 或
+  `deployments/production/Caddyfile.example`（Caddy 2.10+，自动 HTTPS）：deny 一切以点开头的路径
   （`.git` / `.env` / `.workbuddy`）、`compose.yaml`、`go.mod`、`migrations`、
   `deployments`、`scripts`、`bin`、`data`、`设计文档`、`参考资料`；
   `/health/` 与 `/metrics` 只允许 `127.0.0.1`（应用层也会拒绝带代理头的请求）；
