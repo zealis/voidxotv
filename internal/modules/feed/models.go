@@ -73,6 +73,12 @@ type Item struct {
 	// 仅 feed 列表与详情下发；匿名响应与公开缓存页（creator / topic）省略。
 	Liked     bool `json:"liked,omitempty"`
 	Favorited bool `json:"favorited,omitempty"`
+	// Access 描述当前查看者的付费权益；列表只暴露封面，锁定时不带正片地址。
+	AccessMode  string `json:"access_mode,omitempty"`
+	PriceAmount int64  `json:"price_amount,omitempty"`
+	Currency    string `json:"currency,omitempty"`
+	Unlocked    bool   `json:"unlocked"`
+
 	// 去中心化（external_direct）：下发来源与直链，前端在作者名旁展示
 	// 「去中心化」图标（点击前往源站）。普通上传作品省略这两个字段。
 	Origin    string `json:"origin,omitempty"`

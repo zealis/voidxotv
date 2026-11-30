@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/yejie/voidxotv/internal/modules/admin"
 	"github.com/yejie/voidxotv/internal/modules/auth"
+	"github.com/yejie/voidxotv/internal/modules/billing"
 	"github.com/yejie/voidxotv/internal/modules/content"
 	"github.com/yejie/voidxotv/internal/modules/danmaku"
 	"github.com/yejie/voidxotv/internal/modules/delivery"
@@ -32,25 +33,27 @@ import (
 
 // Dependencies are injected by cmd/api; modules never construct their own connections.
 type Dependencies struct {
-	Cfg           config.Config
-	Log           *slog.Logger
-	DB            *pgxpool.Pool
-	Metrics       *httpserver.Metrics
-	Cache         *cache.Store
-	Auth          *auth.Handler
-	Content       *content.Handler
-	Upload        *upload.Handler
-	Playback      *playback.Handler
-	Feed          *feed.Handler
-	Delivery      *delivery.Handler
-	SEO           *seo.Handler
-	Admin         *admin.Handler
-	Interactions  *interactions.Handler
-	Gifs          *gifs.Handler
-	Danmaku       *danmaku.Handler
-	Search        *search.Handler
-	Notifications *notifications.Handler
-	Settings      *settings.Handler
+	Cfg            config.Config
+	Log            *slog.Logger
+	DB             *pgxpool.Pool
+	Metrics        *httpserver.Metrics
+	Cache          *cache.Store
+	Auth           *auth.Handler
+	Billing        *billing.Handler
+	BillingService *billing.Service
+	Content        *content.Handler
+	Upload         *upload.Handler
+	Playback       *playback.Handler
+	Feed           *feed.Handler
+	Delivery       *delivery.Handler
+	SEO            *seo.Handler
+	Admin          *admin.Handler
+	Interactions   *interactions.Handler
+	Gifs           *gifs.Handler
+	Danmaku        *danmaku.Handler
+	Search         *search.Handler
+	Notifications  *notifications.Handler
+	Settings       *settings.Handler
 }
 
 // NewRouter registers all routes and applies the shared middleware chain.
@@ -73,6 +76,9 @@ func NewRouter(deps Dependencies) http.Handler {
 	}
 	if deps.Auth != nil {
 		deps.Auth.RegisterRoutes(mux)
+	}
+	if deps.Billing != nil {
+		deps.Billing.RegisterRoutes(mux)
 	}
 	if deps.Content != nil {
 		deps.Content.RegisterRoutes(mux)

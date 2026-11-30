@@ -13,6 +13,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/yejie/voidxotv/internal/modules/billing"
 	"github.com/yejie/voidxotv/internal/modules/notifications"
 )
 
@@ -45,6 +46,30 @@ type AuditContext struct {
 func (r *Repository) WriteAudit(ctx context.Context, adminID int64, role, action,
 	objectType, objectID string, before, after, ip any, userAgent string) error {
 	return writeAudit(ctx, r.db, adminID, role, action, objectType, objectID, before, after, ip, userAgent)
+}
+
+func (r *Repository) AdjustWallet(ctx context.Context, userID, adminID int64, role, currency string,
+	amount int64, reason, idempotencyKey string, ip any, userAgent string) (billing.Wallet, bool, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return billing.Wallet{}, false, err
+	}
+	defer tx.Rollback(ctx)
+	wallet, applied, err := billing.AdjustTxWithResult(ctx, tx, userID, currency, amount, "admin_adjust",
+		"admin", fmt.Sprint(adminID), idempotencyKey)
+	if err != nil {
+		return billing.Wallet{}, false, err
+	}
+	if applied {
+		if err := writeAudit(ctx, tx, adminID, role, "wallet.adjust", "wallet", fmt.Sprint(userID), nil,
+			map[string]any{"currency": currency, "amount": amount, "reason": reason, "wallet": wallet}, ip, userAgent); err != nil {
+			return billing.Wallet{}, false, err
+		}
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return billing.Wallet{}, false, err
+	}
+	return wallet, applied, nil
 }
 
 func writeAudit(ctx context.Context, executor auditExecutor, adminID int64, role, action,
@@ -347,6 +372,7 @@ func applyDecisionTx(ctx context.Context, tx pgx.Tx, contentID, adminID int64,
 	if err != nil {
 		return result, err
 	}
+	previousStatus := result.ReviewStatus
 	if state != "published" {
 		return result, fmt.Errorf("%w: 仅已发布内容可审核", ErrConflict)
 	}
@@ -388,6 +414,11 @@ func applyDecisionTx(ctx context.Context, tx pgx.Tx, contentID, adminID int64,
 		VALUES ($1, $2, $3, $4, 0) RETURNING id`,
 		contentID, adminID, action, reason).Scan(&decisionID); err != nil {
 		return result, err
+	}
+	if action == "approve" && previousStatus != "approved" {
+		if err := billing.GrantPublishRewardTx(ctx, tx, contentID, authorID); err != nil {
+			return result, err
+		}
 	}
 	// 审核变更必须让 Delivery 精确失效该落地页与 sitemap（§9.4 / §10）。
 	if _, err := tx.Exec(ctx, `

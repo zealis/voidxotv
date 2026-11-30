@@ -24,6 +24,10 @@ type ContentImageStore interface {
 	PresignDownload(ctx context.Context, key, filename string, ttl time.Duration) (string, error)
 }
 
+type MediaAccessChecker interface {
+	CanAccessMedia(ctx context.Context, contentID, viewerID int64) (bool, error)
+}
+
 // Handler exposes content endpoints; write operations require both auth and CSRF.
 type Handler struct {
 	svc  *Service
@@ -33,7 +37,8 @@ type Handler struct {
 	imageStore  ContentImageStore
 	imageBucket string
 	// rate 是写接口限流（上传 / 图集图片 / 封面），未注入时不限制。
-	rate *ratelimit.Limiter
+	rate   *ratelimit.Limiter
+	access MediaAccessChecker
 }
 
 func NewHandler(svc *Service, authHandler *auth.Handler, log *slog.Logger) *Handler {
@@ -42,6 +47,8 @@ func NewHandler(svc *Service, authHandler *auth.Handler, log *slog.Logger) *Hand
 
 // SetRateLimiter 注入写接口限流器（上传类动作最容易刷）。
 func (h *Handler) SetRateLimiter(limiter *ratelimit.Limiter) { h.rate = limiter }
+
+func (h *Handler) SetAccessChecker(checker MediaAccessChecker) { h.access = checker }
 
 func (h *Handler) guarded(next http.HandlerFunc) http.Handler {
 	return h.auth.RequireAuth(h.auth.RequireCSRF(next))

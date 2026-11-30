@@ -59,6 +59,7 @@ const emit = defineEmits<{
   report: []
   expand: []
   retry: []
+  unlocked: [item: FeedItem]
   /** 切换静音：同一个键既取消静音也能重新静音。 */
   muteToggle: []
   seek: [ratio: number]
@@ -477,6 +478,7 @@ function showFlash(value: 'play' | 'pause' | 'like') {
 }
 
 function onSurfaceClick() {
+  if (props.item.unlocked === false) return
   // 图片没有播放/暂停：点画面切换底栏与控制条的显隐（默认收起，保持沉浸）。
   if (props.item.type === 'image') {
     emit('toggleChrome')
@@ -526,10 +528,12 @@ function onSeek(event: MouseEvent) {
       </template>
     </div>
 
+    <Paywall v-if="props.active && props.item.unlocked === false" :item="props.item" @unlocked="emit('unlocked', $event)" />
+
     <div class="scrim scrim-top" aria-hidden="true" />
     <div class="scrim scrim-bottom" aria-hidden="true" />
 
-    <div v-if="props.active" class="center-feedback" aria-hidden="true">
+    <div v-if="props.active && props.item.unlocked !== false" class="center-feedback" aria-hidden="true">
       <span v-if="flash" class="flash"><ImIcon :name="flash === 'like' ? 'heart' : flash" :size="42" :filled="flash === 'like'" /></span>
       <button v-else-if="props.player.failed" type="button" class="retry vp-glass" @click="emit('retry')">
         <ImIcon name="retry" :size="20" />{{ props.player.message || '播放失败，点击重试' }}
@@ -538,7 +542,7 @@ function onSeek(event: MouseEvent) {
     </div>
 
     <!-- 弹幕层：滚动弹幕覆盖在画面上（弹开关控制显示） -->
-    <div v-if="danmakuOn" class="danmaku-layer" aria-hidden="true">
+    <div v-if="danmakuOn && props.item.unlocked !== false" class="danmaku-layer" aria-hidden="true">
       <span
         v-for="entry in danmakuPlaying" :key="entry.key" class="danmaku"
         :style="{ top: `${(entry.item.lane % 6) * 36 + 88}px` }"
@@ -547,7 +551,7 @@ function onSeek(event: MouseEvent) {
 
     <!-- 播放控制条（§6.4）：视频与底栏之间常显；倍速 / 清晰度 / 音量都收在这一条上。 -->
     <div
-      v-if="props.active && props.item.type === 'video' && props.player.ready"
+      v-if="props.active && props.item.type === 'video' && props.item.unlocked !== false && props.player.ready"
       ref="bar" class="player-bar"
       :class="{ 'player-bar--flush': props.navHidden }"
       @click.stop @pointerenter="idleHold(true)" @pointerleave="idleHold(false)"
@@ -780,7 +784,7 @@ function onSeek(event: MouseEvent) {
          顶栏「搜索」左边留一颗常驻的静音开关（图标随状态切换），
          点一下取消静音，再点一下重新静音——不能只在静音时才出现，否则没法再关掉声音。 -->
     <button
-      v-if="props.active && props.item.type === 'video' && props.player.ready"
+      v-if="props.active && props.item.type === 'video' && props.item.unlocked !== false && props.player.ready"
       type="button" class="mobile-unmute"
       :aria-label="props.player.muted ? '取消静音' : '静音'"
       :title="props.player.muted ? '取消静音' : '静音'"

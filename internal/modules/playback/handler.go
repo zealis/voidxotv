@@ -13,11 +13,16 @@ import (
 	"time"
 
 	"github.com/yejie/voidxotv/internal/modules/auth"
+	"github.com/yejie/voidxotv/internal/modules/billing"
 	"github.com/yejie/voidxotv/internal/modules/content"
 	"github.com/yejie/voidxotv/internal/modules/transcode"
 	"github.com/yejie/voidxotv/internal/platform/httpserver"
 	"github.com/yejie/voidxotv/internal/platform/objectstore"
 )
+
+type AccessChecker interface {
+	Access(ctx context.Context, contentID, viewerID int64) (billing.AccessResult, error)
+}
 
 type Handler struct {
 	repo       *Repository
@@ -26,6 +31,7 @@ type Handler struct {
 	auth       *auth.Handler
 	publicRead bool
 	log        *slog.Logger
+	access     AccessChecker
 }
 
 func NewHandler(repo *Repository, store *objectstore.Store, contentService *content.Service,
@@ -35,6 +41,8 @@ func NewHandler(repo *Repository, store *objectstore.Store, contentService *cont
 		publicRead: publicRead, log: log,
 	}
 }
+
+func (h *Handler) SetAccessChecker(checker AccessChecker) { h.access = checker }
 
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	// Public deep-link playback obeys publish/review/visibility rules (404 otherwise).
@@ -67,9 +75,21 @@ func (h *Handler) publicPlayback(w http.ResponseWriter, r *http.Request) {
 		h.notFound(w, r)
 		return
 	}
-	// Public content only uses unsigned CDN URLs when the bucket/CDN really
-	// allows anonymous reads; private buckets still need short-lived signatures.
-	h.respond(w, r, item, !h.publicRead || item.Visibility != "public")
+	access := billing.AccessResult{Unlocked: true, AccessMode: "free"}
+	if h.access != nil {
+		access, err = h.access.Access(r.Context(), item.ID, viewerID)
+		if err != nil {
+			h.fail(w, r, err)
+			return
+		}
+		if !access.Unlocked {
+			h.notFound(w, r)
+			return
+		}
+	}
+	// Paid media must always use short-lived signatures, even when the bucket is public-read.
+	signed := !h.publicRead || item.Visibility != "public" || access.AccessMode != "free"
+	h.respond(w, r, item, signed)
 }
 
 func (h *Handler) ownerPlayback(w http.ResponseWriter, r *http.Request) {

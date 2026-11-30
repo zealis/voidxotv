@@ -65,6 +65,7 @@ type Config struct {
 	// M5：推荐排序（§9.3）。rule 为可解释规则排序，newest 为按时间回退。
 	FeedRanking       string
 	FeedCandidateDays int
+	PaymentMode       string
 
 	// M3：页面交付与 SEO
 	SiteURL              string
@@ -136,6 +137,7 @@ func Load() (Config, error) {
 		TranscodeHEVC:             boolEnv("TRANSCODE_HEVC", false),
 		FeedRanking:               env("FEED_RANKING", "rule"),
 		FeedCandidateDays:         intEnv("FEED_CANDIDATE_DAYS", 30),
+		PaymentMode:               env("PAYMENT_MODE", "off"),
 		SiteURL:                   env("SITE_URL", "http://127.0.0.1:13000"),
 		DeliveryToken:             env("DELIVERY_TOKEN", "dev-internal-token"),
 		DeliveryNuxtOrigin:        env("DELIVERY_NUXT_ORIGIN", "http://127.0.0.1:13000"),
@@ -207,6 +209,9 @@ func (c Config) Validate() error {
 	if c.FeedCandidateDays < 1 || c.FeedCandidateDays > 365 {
 		return errors.New("config: YJ_FEED_CANDIDATE_DAYS must be between 1 and 365")
 	}
+	if c.PaymentMode != "" && c.PaymentMode != "off" && c.PaymentMode != "mock" {
+		return errors.New("config: YJ_PAYMENT_MODE must be off or mock")
+	}
 	if c.ContentPurgeRetentionDays < 1 || c.ContentPurgeRetentionDays > 365 {
 		return errors.New("config: YJ_CONTENT_PURGE_RETENTION_DAYS must be between 1 and 365")
 	}
@@ -221,6 +226,13 @@ func (c Config) Validate() error {
 
 // IsProduction reports whether production-grade defaults must be enforced.
 func (c Config) IsProduction() bool { return c.Env == "production" || c.Env == "prod" }
+
+func (c Config) MockPaymentsEnabled() bool {
+	if c.IsProduction() {
+		return false
+	}
+	return c.Env == "dev" || c.Env == "test" || c.PaymentMode == "mock"
+}
 
 func env(key, fallback string) string {
 	if value := os.Getenv(envPrefix + key); value != "" {

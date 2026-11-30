@@ -2,13 +2,16 @@ package admin
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/yejie/voidxotv/internal/modules/auth"
+	"github.com/yejie/voidxotv/internal/modules/billing"
 	"github.com/yejie/voidxotv/internal/platform/httpserver"
 	"github.com/yejie/voidxotv/internal/platform/totp"
 )
@@ -70,6 +73,7 @@ func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.Handle("POST /api/v1/admin/users/{id}/sanction", h.wrap(PermUserSanction, true, h.sanctionUser))
 	mux.Handle("POST /api/v1/admin/users/{id}/avatar", h.wrap(PermUserSanction, true, h.setUserAvatar))
 	mux.Handle("POST /api/v1/admin/users/{id}/totp/reset", h.wrap(PermUserSanction, true, h.resetUserTOTP))
+	mux.Handle("POST /api/v1/admin/wallets/{userID}/adjust", h.wrap(PermSettingsWrite, true, h.adjustWallet))
 
 	mux.Handle("GET /api/v1/admin/topics", h.wrap(PermTopicRead, false, h.topics))
 	mux.Handle("POST /api/v1/admin/topics", h.wrap(PermTopicWrite, true, h.createTopic))
@@ -504,6 +508,63 @@ func (h *Handler) sanctionUser(w http.ResponseWriter, r *http.Request) {
 	}
 	h.audit(r, "user."+request.Action, "user", userID, nil, result)
 	httpserver.JSON(w, http.StatusOK, result)
+}
+
+func (h *Handler) adjustWallet(w http.ResponseWriter, r *http.Request) {
+	if !h.requireStepUp(w, r) {
+		return
+	}
+	userID, err := strconv.ParseInt(r.PathValue("userID"), 10, 64)
+	if err != nil || userID <= 0 {
+		h.writeError(w, r, ErrInvalidInput)
+		return
+	}
+	var request struct {
+		Currency string `json:"currency"`
+		Amount   int64  `json:"amount"`
+		Reason   string `json:"reason"`
+	}
+	if err := httpserver.DecodeJSON(r, &request); err != nil {
+		h.writeError(w, r, ErrInvalidInput)
+		return
+	}
+	request.Reason = strings.TrimSpace(request.Reason)
+	if request.Currency != billing.CurrencyCash && request.Currency != billing.CurrencyCoins {
+		h.writeError(w, r, ErrInvalidInput)
+		return
+	}
+	if request.Amount == 0 || request.Amount == -1<<63 {
+		h.writeError(w, r, ErrInvalidInput)
+		return
+	}
+	if utf8.RuneCountInString(request.Reason) < 2 || utf8.RuneCountInString(request.Reason) > 200 {
+		h.writeError(w, r, ErrInvalidInput)
+		return
+	}
+	idempotencyKey := strings.TrimSpace(r.Header.Get("Idempotency-Key"))
+	if idempotencyKey == "" {
+		h.writeError(w, r, ErrInvalidInput)
+		return
+	}
+	principal, _ := principalFrom(r.Context())
+	var ip any
+	if value := clientIP(r); value != "" {
+		ip = value
+	}
+	wallet, applied, err := h.repo.AdjustWallet(r.Context(), userID, principal.AdminID, principal.Role,
+		request.Currency, request.Amount, request.Reason, idempotencyKey, ip, r.UserAgent())
+	if err != nil {
+		switch {
+		case errors.Is(err, billing.ErrWalletNotFound):
+			h.writeError(w, r, ErrNotFound)
+		case errors.Is(err, billing.ErrInsufficientFunds):
+			h.writeError(w, r, ErrConflict)
+		default:
+			h.writeError(w, r, err)
+		}
+		return
+	}
+	httpserver.JSON(w, http.StatusOK, map[string]any{"wallet": wallet, "applied": applied})
 }
 
 // ── 话题运营 ──────────────────────────────────────────────────────

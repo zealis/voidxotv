@@ -61,6 +61,7 @@ type rawRow struct {
 	manifestText string
 	origin       string
 	sourceURL    string
+	accessMode   string
 }
 
 type manifestFile struct {
@@ -108,7 +109,8 @@ const selectColumns = `
 	COALESCE(c.published_at, 'epoch'::timestamptz), COALESCE(c.duration_ms, 0),
 	COALESCE((SELECT m.manifest::text FROM artifact_manifests m
 	          WHERE m.content_id = c.id ORDER BY m.job_id DESC LIMIT 1), ''),
-	c.origin, COALESCE(c.source_url, '')`
+	c.origin, COALESCE(c.source_url, ''),
+	COALESCE((SELECT p.access_mode FROM content_pricing p WHERE p.content_id = c.id), 'free')`
 
 const publicFilter = `
 	c.publish_state = 'published' AND c.review_status = 'approved'
@@ -131,7 +133,7 @@ func (r *Repository) List(ctx context.Context, cursor int64, limit int) ([]Page,
 	for rows.Next() {
 		var raw rawRow
 		if err := rows.Scan(&raw.id, &raw.slug, &raw.kind, &raw.title, &raw.description,
-			&raw.handle, &raw.publishedAt, &raw.durationMS, &raw.manifestText, &raw.origin, &raw.sourceURL); err != nil {
+			&raw.handle, &raw.publishedAt, &raw.durationMS, &raw.manifestText, &raw.origin, &raw.sourceURL, &raw.accessMode); err != nil {
 			return nil, err
 		}
 		page, err := r.build(ctx, raw)
@@ -150,7 +152,7 @@ func (r *Repository) Get(ctx context.Context, slug string) (Page, error) {
 		FROM contents c JOIN users u ON u.id = c.author_id
 		WHERE `+publicFilter+` AND c.slug = $1`, slug).Scan(
 		&raw.id, &raw.slug, &raw.kind, &raw.title, &raw.description,
-		&raw.handle, &raw.publishedAt, &raw.durationMS, &raw.manifestText, &raw.origin, &raw.sourceURL)
+		&raw.handle, &raw.publishedAt, &raw.durationMS, &raw.manifestText, &raw.origin, &raw.sourceURL, &raw.accessMode)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return Page{}, ErrNotFound
 	}
@@ -218,6 +220,12 @@ func (r *Repository) build(ctx context.Context, raw rawRow) (Page, error) {
 		return page, err
 	}
 	page.Images = images
+	if raw.accessMode != "free" {
+		page.ContentURL = ""
+		if len(page.Images) > 1 {
+			page.Images = page.Images[:1]
+		}
+	}
 	if len(images) > 0 && page.ThumbnailURL == "" {
 		page.ThumbnailURL = images[0]
 	}

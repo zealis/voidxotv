@@ -78,6 +78,7 @@ let chromeTimer: ReturnType<typeof setTimeout> | null = null
 const rawCollapsed = computed(() => {
   const item = currentItem.value
   if (!item) return chromeCollapsed.value
+  if (item.unlocked === false) return true
   if (item.type === 'image') return !imageNavPinned.value
   if (switching.value || !player.state.ready) return true
   return player.state.playing
@@ -213,17 +214,17 @@ async function activateCurrent() {
   try {
     const full = await detail(item.slug)
     if (ticket !== activation) return
-    items.value[current.value] = {
-      ...item,
-      media: full.media,
-      images: full.images.length ? full.images : item.images,
-    }
+    Object.assign(item, full)
   } catch {
     if (ticket !== activation) return
   }
 
   const active = items.value[current.value]
   if (!active || ticket !== activation) return
+  if (active.unlocked === false) {
+    player.pause()
+    return
+  }
   const root = scroller.value
   const slot = root?.querySelector<HTMLElement>(`[data-feed-index="${current.value}"] .media-slot`)
   player.attach(slot || null)
@@ -232,6 +233,17 @@ async function activateCurrent() {
   // 当前条目已就位，再铺开预载窗口：先播当前，后台慢速补周边。
   player.prepare(items.value, current.value, mediaWindow())
   preloadNeighbours()
+}
+
+async function onUnlocked(entry: FeedItem) {
+  const index = items.value.findIndex((item) => item.id === entry.id)
+  if (index < 0) return
+  Object.assign(items.value[index]!, entry)
+  if (index !== current.value) return
+  const root = scroller.value
+  const slot = root?.querySelector<HTMLElement>(`[data-feed-index="${current.value}"] .media-slot`)
+  player.attach(slot || null)
+  await player.load(entry)
 }
 
 function setupObserver() {
@@ -421,6 +433,7 @@ onBeforeUnmount(() => {
           @pip="player.requestPiP()" @fullscreen="player.toggleFullscreen()"
           @notice="notify($event)"
           @retry="currentItem && player.load(currentItem)"
+          @unlocked="onUnlocked"
         />
         <div v-else class="placeholder">
           <img v-if="item.media.poster_url" :src="item.media.poster_url" alt="" loading="lazy" />

@@ -98,7 +98,7 @@ func TestComposeDetailIncludesTagsAndDeclarations(t *testing.T) {
 		ID: contentID, Slug: "detail-label-test", Type: "video", Title: "标题",
 		Description: "说明 #历史话题", AuthorID: 1, Handle: "000001",
 		Origin: "external_direct", SourceURL: "https://example.com/video.mp4",
-	}, true)
+	}, true, 0)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -165,18 +165,22 @@ async function reloadDetail() {
   try {
     const fresh = await $fetch<{ data: FeedItem }>(`/api/v1/feed/${encodeURIComponent(slug)}`)
     if (!lifecycle.isCurrent(ticket) || slug !== props.slug || item.value?.id !== contentID) return
-    if (fresh?.data?.media) item.value.media = fresh.data.media
-    item.value.tags = fresh.data.tags
-    item.value.declarations = fresh.data.declarations
-    await player.load(item.value)
+    Object.assign(item.value, fresh.data)
+    if (item.value.unlocked !== false) await player.load(item.value)
   } catch { /* 保留失败态，重试按钮仍可再点 */ }
+}
+
+async function onUnlocked(entry: FeedItem) {
+  if (!item.value || item.value.id !== entry.id) return
+  Object.assign(item.value, entry)
+  if (entry.type === 'video') await player.load(item.value)
 }
 watch(() => props.slug, () => {
   mediaRetried = false
   detailActivation += 1
 })
 watch(() => player.state.failed, (failed) => {
-  if (!failed || mediaRetried || item.value?.type !== 'video') return
+  if (!failed || mediaRetried || item.value?.type !== 'video' || item.value.unlocked === false) return
   mediaRetried = true
   void reloadDetail()
 })
@@ -193,6 +197,7 @@ const chromeCollapsed = ref(true)
 let chromeTimer: ReturnType<typeof setTimeout> | null = null
 const rawCollapsed = computed(() => {
   if (!item.value) return chromeCollapsed.value
+  if (item.value.unlocked === false) return true
   if (item.value.type === 'image') return !imageNavPinned.value
   if (!player.state.ready) return true
   return player.state.playing
@@ -330,7 +335,7 @@ onMounted(async () => {
     // 详情是 SSR 直出的，item 在 setup 阶段就已就位，watch(item.id) 不会再触发一次，
     // 所以晚点再看的状态必须在这里主动取（否则 ⋯ 菜单永远显示「晚点再看」）。
     void loadWatchlist()
-    if (item.value && item.value.type === 'video') {
+    if (item.value && item.value.type === 'video' && item.value.unlocked !== false) {
       player.attach(slot.value?.querySelector<HTMLElement>('.media-slot') || null)
       await player.load(item.value)
     }
@@ -394,6 +399,7 @@ onBeforeUnmount(() => {
             @pip="player.requestPiP()" @fullscreen="player.toggleFullscreen()"
             @notice="notify($event)"
             @retry="reloadDetail"
+            @unlocked="onUnlocked"
           />
         </div>
       </div>

@@ -17,6 +17,7 @@ import (
 	"github.com/yejie/voidxotv/internal/app"
 	"github.com/yejie/voidxotv/internal/modules/admin"
 	"github.com/yejie/voidxotv/internal/modules/auth"
+	"github.com/yejie/voidxotv/internal/modules/billing"
 	"github.com/yejie/voidxotv/internal/modules/content"
 	"github.com/yejie/voidxotv/internal/modules/danmaku"
 	"github.com/yejie/voidxotv/internal/modules/delivery"
@@ -90,6 +91,22 @@ func run() error {
 	captchaService := captcha.New(db, log)
 	authService.SetCaptcha(captchaService)
 	authHandler := auth.NewHandler(authService, cfg, log)
+	billingService := billing.NewService(billing.NewRepository(db))
+	billingHandler := billing.NewHandler(billingService, billing.AuthDeps{
+		RequireAuth: authHandler.RequireAuth,
+		RequireCSRF: authHandler.RequireCSRF,
+		UserID: func(r *http.Request) (int64, bool) {
+			principal, ok := auth.PrincipalFromContext(r.Context())
+			return principal.UserID, ok
+		},
+		OptionalUserID: func(r *http.Request) int64 {
+			if principal, ok := authHandler.OptionalPrincipal(r); ok {
+				return principal.UserID
+			}
+			return 0
+		},
+	})
+	billingHandler.SetMockPaymentsEnabled(cfg.MockPaymentsEnabled())
 	// 找回密码（§11.7）：验证码 / 频控 / 图形验证码状态存 Redis。
 	authHandler.SetVerificationStore(auth.NewVerificationStore(cacheStore.Client()))
 	contentService := content.NewService(content.NewRepository(db))
@@ -116,6 +133,7 @@ func run() error {
 	settingsHandler.SetSessions(sessionStore)
 
 	contentHandler.SetRateLimiter(rateLimiter)
+	contentHandler.SetAccessChecker(billingService)
 	interactionsHandler.SetRateLimiter(rateLimiter)
 	danmakuHandler.SetRateLimiter(rateLimiter)
 	settingsHandler.SetRateLimiter(rateLimiter)
@@ -153,9 +171,11 @@ func run() error {
 		uploadHandler.SetRateLimiter(rateLimiter)
 		playbackHandler = playback.NewHandler(playback.NewRepository(db), store, contentService,
 			authHandler, cfg.S3PublicRead, log)
+		playbackHandler.SetAccessChecker(billingService)
 		feedHandler = feed.NewHandler(feed.NewRepository(db), playbackHandler, store,
 			contentService, authHandler, cfg.S3PublicRead,
 			cfg.FeedRanking, cfg.FeedCandidateDays, log)
+		feedHandler.SetAccessChecker(billingService)
 		feedHandler.SetRateLimiter(rateLimiter)
 		seoHandler = seo.NewHandler(seo.NewRepository(db, store, cfg.SiteURL), log)
 		// 搜索复用 feed 的条目组装，保证结果卡与沉浸流字段一致。
@@ -169,7 +189,8 @@ func run() error {
 		Addr: cfg.HTTPAddr,
 		Handler: app.NewRouter(app.Dependencies{
 			Cfg: cfg, Log: log, DB: db, Metrics: httpserver.NewMetrics(), Cache: cacheStore,
-			Auth: authHandler, Content: contentHandler, Upload: uploadHandler,
+			Auth: authHandler, Billing: billingHandler, BillingService: billingService,
+			Content: contentHandler, Upload: uploadHandler,
 			Playback: playbackHandler, Feed: feedHandler, Delivery: deliveryHandler,
 			SEO: seoHandler, Admin: adminHandler, Interactions: interactionsHandler,
 			Search: searchHandler, Notifications: notificationsHandler,

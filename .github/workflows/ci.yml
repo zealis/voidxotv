@@ -38,17 +38,16 @@ jobs:
           cache: true
       - name: Format gate
         run: test -z "$(gofmt -l ./cmd ./internal ./migrations)"
+      - name: Migrate test database
+        run: |
+          go run ./cmd/migrate -direction up
+          go run ./cmd/migrate -direction up
       - run: go vet ./...
-      # 注入数据库连接：notifications / content 等 DB 集成测试（自带迁移 +
-      # 咨询锁）只有在 YJ_DATABASE_URL 存在时才会运行，缺省跳过。
+      # DB 集成测试只有在上面的迁移步骤成功后才运行，避免连接空数据库。
       - run: go test -race ./...
         env:
           YJ_DATABASE_URL: postgres://yejie:yejie_ci@127.0.0.1:5432/yejie?sslmode=disable
       - run: go build ./...
-      - name: Migration idempotency
-        run: |
-          go run ./cmd/migrate -direction up
-          go run ./cmd/migrate -direction up
       - name: Readiness smoke
         run: |
           go run ./cmd/api &

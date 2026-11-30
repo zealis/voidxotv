@@ -35,6 +35,9 @@ func TestDecideAppealAuditFailureRollsBack(t *testing.T) {
 		fmt.Sprintf("appealuser%06d", suffix%1_000_000), fmt.Sprintf("appealuser%d@example.test", suffix)).Scan(&userID); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := db.Exec(ctx, `INSERT INTO wallets (user_id,coin_balance) VALUES ($1,0)`, userID); err != nil {
+		t.Fatal(err)
+	}
 	if err := db.QueryRow(ctx, `
 		INSERT INTO contents (slug,author_id,type,title,description,visibility,publish_state,review_status,feed_eligible,recommend_eligible)
 		VALUES ($1,$2,'video','申诉作品','说明','public','published','rejected',false,false) RETURNING id`,

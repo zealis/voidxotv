@@ -10,6 +10,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/yejie/voidxotv/internal/modules/billing"
 	"github.com/yejie/voidxotv/internal/modules/notifications"
 	"github.com/yejie/voidxotv/internal/platform/database"
 )
@@ -110,6 +111,11 @@ func (r *Repository) DecideAppeal(ctx context.Context, appealID, adminID int64,
 				  recommend_eligible = true, updated_at = now()
 				WHERE id = $1`, decision.ContentID, feedEligible); err != nil {
 				return err
+			}
+			if reviewStatus != "approved" {
+				if err := billing.GrantPublishRewardTx(ctx, tx, decision.ContentID, authorID); err != nil {
+					return err
+				}
 			}
 			var restoreDecisionID int64
 			reason := "申诉通过"

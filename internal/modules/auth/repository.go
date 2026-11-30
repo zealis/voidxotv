@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
+	"github.com/yejie/voidxotv/internal/modules/billing"
 	"github.com/yejie/voidxotv/internal/platform/nightid"
 )
 
@@ -30,6 +31,11 @@ func NewRepository(db *pgxpool.Pool) *Repository { return &Repository{db: db} }
 // display_name（「用户 + 夜街号」）必须在 INSERT 时就能拿到新 ID，
 // 否则要先插临时 handle 再回写，多一次往返还可能撞唯一索引。
 func (r *Repository) CreateUser(ctx context.Context, email, passwordHash string) (User, error) {
+	tx, err := r.db.Begin(ctx)
+	if err != nil {
+		return User{}, err
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
 	const query = `
 		WITH new_id AS (SELECT nextval('users_id_seq') AS id)
 		INSERT INTO users (id, handle, email, password_hash, display_name, background_preset)
@@ -40,7 +46,7 @@ func (r *Repository) CreateUser(ctx context.Context, email, passwordHash string)
 		FROM new_id
 		RETURNING id, handle, COALESCE(email, ''), password_hash, role, status, created_at`
 	var user User
-	err := r.db.QueryRow(ctx, query, email, passwordHash).Scan(
+	err = tx.QueryRow(ctx, query, email, passwordHash).Scan(
 		&user.ID, &user.Handle, &user.Email, &user.PasswordHash, &user.Role, &user.Status, &user.CreatedAt,
 	)
 	if err != nil {
@@ -48,6 +54,12 @@ func (r *Repository) CreateUser(ctx context.Context, email, passwordHash string)
 			return User{}, ErrUserExists
 		}
 		return User{}, fmt.Errorf("create user: %w", err)
+	}
+	if err := billing.GrantSignupTx(ctx, tx, user.ID); err != nil {
+		return User{}, fmt.Errorf("create wallet: %w", err)
+	}
+	if err := tx.Commit(ctx); err != nil {
+		return User{}, err
 	}
 	return user, nil
 }

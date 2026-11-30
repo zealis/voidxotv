@@ -4,6 +4,7 @@ useSeoMeta({ robots: 'noindex,nofollow' })
 // 视频字节由浏览器经预签名 URL 直传对象存储，不经过 Go API 或 Nuxt。
 // 链路：票据 → 分片 PUT(ETag) → 幂等完成 → Worker 转码 → 填写元数据 → 发布 → 播放签名。
 import { canWriteContentLabels, contentLabelPatch, type ContentLabel, type ContentLabelHydration } from '~/composables/useFeed'
+import { normalizePricing, priceInput, type AccessMode } from '~/utils/pricing'
 import { runIndependentSteps } from '~/utils/draftRestore'
 import { sha256File } from '~/utils/sha256'
 import { clearUploadSession, readUploadSession, writeUploadSession } from '~/utils/uploadSession'
@@ -59,6 +60,11 @@ const labelsError = ref('')
 const labelHydration = ref<ContentLabelHydration>('idle')
 const draftLabelError = ref('')
 const labelsBlocked = computed(() => !canWriteContentLabels(draftId.value, labelHydration.value))
+const accessMode = ref<AccessMode>('free')
+const priceText = ref('')
+const pricingHydration = ref<'idle' | 'loading' | 'ready' | 'error'>('idle')
+const draftPricingError = ref('')
+const pricingBlocked = computed(() => !!draftId.value && pricingHydration.value !== 'ready')
 const poi = ref<POIValue | null>(null)
 const draftId = ref<number | null>(null)
 const draftStatus = ref('')
@@ -233,6 +239,34 @@ async function loadDraftLabels(id: number) {
   }
 }
 
+async function loadDraftPricing(id: number) {
+  pricingHydration.value = 'loading'
+  draftPricingError.value = ''
+  try {
+    const pricing = await api<{ access_mode: AccessMode; price_amount: number }>(`/api/v1/contents/${id}/pricing`)
+    accessMode.value = pricing.access_mode || 'free'
+    priceText.value = priceInput(accessMode.value, pricing.price_amount || 0)
+    pricingHydration.value = 'ready'
+  } catch (error) {
+    pricingHydration.value = 'error'
+    draftPricingError.value = errorMessage(error)
+  }
+}
+
+async function retryDraftPricing() {
+  if (draftId.value) await loadDraftPricing(draftId.value)
+}
+
+async function persistPricing(id = draftId.value): Promise<boolean> {
+  if (!id || mode.value === 'decentralized') return true
+  const pricing = normalizePricing(accessMode.value, priceText.value)
+  await api(`/api/v1/contents/${id}/pricing`, {
+    method: 'PUT', body: { access_mode: pricing.access_mode, amount: pricing.amount },
+  })
+  pricingHydration.value = 'ready'
+  return true
+}
+
 function retryDraftLabels() {
   if (draftId.value) void loadDraftLabels(draftId.value)
 }
@@ -280,7 +314,7 @@ onMounted(async () => {
 // 发布成功后冻结，避免把已发布内容又改回草稿字段。
 let draftTimer: ReturnType<typeof setTimeout> | null = null
 let restoringDraft = false
-watch([title, description, visibility, poi, topicIds, labelSlug, scheduledAt], () => {
+watch([title, description, visibility, poi, topicIds, labelSlug, scheduledAt, accessMode, priceText], () => {
   if (restoringDraft || published.value || busy.value) return
   if (draftTimer) clearTimeout(draftTimer)
   draftTimer = setTimeout(() => { void saveDraft() }, 900)
@@ -315,8 +349,12 @@ async function saveDraft(force = false): Promise<boolean> {
     draftStatus.value = topicHydration.value === 'loading' ? '正在读取话题，请稍候…' : '话题恢复失败，请重试后再保存或发布'
     return false
   }
+  if (pricingBlocked.value) {
+    draftStatus.value = draftPricingError.value || '正在读取定价设置，请稍候…'
+    return false
+  }
   const hasContent = title.value.trim() || description.value.trim()
-    || topicIds.value.length || labelSlug.value.trim() || (mode.value === 'image' && galleryState.value.count > 0)
+    || topicIds.value.length || labelSlug.value.trim() || accessMode.value !== 'free' || (mode.value === 'image' && galleryState.value.count > 0)
     || (decentralized && !!sourceLink.value.trim())
   if (!draftId.value && !hasContent && !force) return false
   savingDraft.value = true
@@ -341,11 +379,13 @@ async function saveDraft(force = false): Promise<boolean> {
       draftId.value = created.id
       labelHydration.value = 'ready'
       topicHydration.value = 'ready'
+      pricingHydration.value = 'ready'
     }
     await api(`/api/v1/contents/${draftId.value}`, { method: 'PATCH', body: draftPayload() })
     await api(`/api/v1/contents/${draftId.value}/topics`, {
       method: 'PUT', body: { topic_ids: topicIds.value },
     })
+    await persistPricing()
     draftStatus.value = '草稿已保存'
     return true
   } catch (error) {
@@ -409,12 +449,17 @@ async function restoreDraft() {
           galleryRef.value?.hydrate(images.items || [])
         },
       },
+      {
+        name: '定价',
+        run: () => loadDraftPricing(draft.id),
+      },
     ])
     if (mode.value === 'decentralized' && sourceLink.value.trim()) void probeLink()
     await loadDraftLabels(draft.id)
     const restoreMessages = [statusText]
     if (restoreFailures.length) restoreMessages.push(`${restoreFailures.join('、')}恢复失败，请稍后重试`)
     if (labelHydration.value === 'error') restoreMessages.push('自主声明读取失败，请重新加载后再保存或发布')
+    if (pricingHydration.value === 'error') restoreMessages.push('定价读取失败，请重新加载后再保存或发布')
     draftStatus.value = restoreMessages.filter(Boolean).join('；')
   } catch { /* 没有草稿或暂不可用时保持空白编辑态 */ }
   finally {
@@ -441,7 +486,12 @@ async function setMode(next: PublishMode) {
   if (draftId.value) {
     draftId.value = null
     topicHydration.value = 'idle'
+    pricingHydration.value = 'idle'
     draftStatus.value = '已切换发布模式，接下来会保存为一条新草稿'
+  }
+  if (next === 'decentralized') {
+    accessMode.value = 'free'
+    priceText.value = ''
   }
   galleryRef.value?.reset()
   pendingCover.value = null
@@ -650,6 +700,14 @@ async function submit() {
   if (topicsBlocked.value) {
     errorText.value = '话题恢复失败，请重试后再发布'
     return
+  }
+  if (pricingBlocked.value) {
+    errorText.value = draftPricingError.value || '正在读取定价设置，请稍候再发布'
+    return
+  }
+  if (mode.value !== 'decentralized') {
+    try { normalizePricing(accessMode.value, priceText.value) }
+    catch (error) { errorText.value = error instanceof Error ? error.message : '价格格式不正确'; return }
   }
   if (mode.value === 'image') { await submitGallery(); return }
   if (mode.value === 'decentralized') { await submitDecentralized(); return }
@@ -1106,17 +1164,26 @@ async function signOut() {
           :disabled="busy"
           @retry-labels="labelsError ? loadLabelOptions() : retryDraftLabels()"
         />
+        <PricingFields
+          v-model:access-mode="accessMode"
+          v-model:price-text="priceText"
+          :allow-paid="mode !== 'decentralized'"
+          :disabled="busy || pricingBlocked"
+        />
+        <button v-if="pricingHydration === 'error'" class="topic-retry" type="button" :disabled="busy" @click="retryDraftPricing">
+          定价读取失败，重新加载
+        </button>
 
         <p v-if="draftStatus" class="draft-status" role="status">{{ draftStatus }}</p>
         <div class="publish-actions">
           <button
             class="secondary" type="button"
-            :disabled="busy || savingDraft || labelsBlocked || topicsBlocked || (mode === 'decentralized' && probeState !== 'ok')"
+            :disabled="busy || savingDraft || labelsBlocked || topicsBlocked || pricingBlocked || (mode === 'decentralized' && probeState !== 'ok')"
             @click="saveDraft(true)"
           >{{ savingDraft ? '保存中…' : '存为草稿' }}</button>
           <button
             class="primary" type="button"
-            :disabled="busy || labelsBlocked || topicsBlocked || (mode === 'decentralized' ? probeState !== 'ok' : (mode === 'video' ? !file : !galleryState.valid))"
+            :disabled="busy || labelsBlocked || topicsBlocked || pricingBlocked || (mode === 'decentralized' ? probeState !== 'ok' : (mode === 'video' ? !file : !galleryState.valid))"
             @click="submit"
           >
             {{ busy ? busyLabel : (mode === 'image' ? '发布图集' : '发布') }}

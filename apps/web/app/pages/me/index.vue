@@ -473,6 +473,7 @@ async function submitAppeal() {
             <NuxtLink to="/library">个人库</NuxtLink>
             <NuxtLink to="/messages">消息</NuxtLink>
             <NuxtLink to="/settings">设置</NuxtLink>
+            <NuxtLink to="/wallet">钱包</NuxtLink>
             <NuxtLink to="/publish" class="publish">发布作品</NuxtLink>
             <button
               type="button" class="quick-exit" :class="{ armed: signOutArmed }"
@@ -503,6 +504,7 @@ async function submitAppeal() {
               <NuxtLink to="/library" role="menuitem" @click="closeMobileMenu()">个人库</NuxtLink>
               <NuxtLink to="/messages" role="menuitem" @click="closeMobileMenu()">消息</NuxtLink>
               <NuxtLink to="/settings" role="menuitem" @click="closeMobileMenu()">设置</NuxtLink>
+              <NuxtLink to="/wallet" role="menuitem" @click="closeMobileMenu()">钱包</NuxtLink>
               <button
                 type="button" role="menuitem" :class="{ armed: signOutArmed }"
                 :disabled="signingOut" @click="armSignOut()"
@@ -548,10 +550,6 @@ async function submitAppeal() {
             <p class="handle">夜街号：{{ profile.handle }}</p>
             <p v-if="profile.bio" class="bio">{{ profile.bio }}</p>
 
-            <div class="chips">
-              <NuxtLink to="/settings" class="edit-chip">编辑资料</NuxtLink>
-              <NuxtLink to="/me/drafts">草稿箱</NuxtLink>
-            </div>
           </div>
         </div>
       </header>
@@ -720,19 +718,17 @@ async function submitAppeal() {
 }
 /* 小字原本是 60%–72% 白（渐变底上够用），压在浅色画面上会糊：
    有背景图时提到接近纯白，靠阴影兜住亮部。 */
-/* 右上角胶囊与 who 下面的按钮原本是「半透明白底 + 白字」（渐变底上够用），
+/* 右上角胶囊原本是「半透明白底 + 白字」（渐变底上够用），
    压在浅色画面上就消失了：有背景图时换成深色半透明底 + 纯白字。
    发布作品（.publish）是品牌粉实心，本来就清楚，保持原样。 */
 .hero--image .quick a:not(.publish),
-.hero--image .quick-exit,
-.hero--image .chips a {
+.hero--image .quick-exit {
   background: rgba(10, 10, 20, 0.42);
   border-color: rgba(255, 255, 255, 0.24);
   color: #fff;
 }
 .hero--image .quick a:hover,
-.hero--image .quick-exit:hover,
-.hero--image .chips a:hover { background: rgba(10, 10, 20, 0.58); }
+.hero--image .quick-exit:hover { background: rgba(10, 10, 20, 0.58); }
 .hero--image .quick-exit.armed { background: #c8322b; border-color: #c8322b; }
 /* 昵称右侧的「编辑资料」只有个图标，没底就会在浅画面上消失。 */
 .hero--image .edit { color: #fff; background: rgba(10, 10, 20, 0.42); }
@@ -835,14 +831,6 @@ async function submitAppeal() {
   margin: 0; font-size: 12px; line-height: 1.6;
   color: rgba(255, 255, 255, 0.86); overflow-wrap: anywhere;
 }
-.chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 2px; }
-.chips a {
-  padding: 6px 14px; border-radius: 8px; font-size: 12px; text-decoration: none;
-  color: rgba(255, 255, 255, 0.86);
-  background: rgba(255, 255, 255, 0.1); border: 1px solid rgba(255, 255, 255, 0.12);
-}
-.chips a:hover { background: rgba(255, 255, 255, 0.18); color: #fff; }
-
 .tabbar {
   max-width: 1560px; margin: 0 auto; padding: 0 28px;
   display: flex; align-items: center; gap: 16px;
@@ -996,7 +984,6 @@ textarea {
   .hero-top { margin-bottom: 18px; }
   .quick { display: none; }
   .mobile-quick { display: block; }
-  .chips .edit-chip { display: none; }
   .hero-body { gap: 14px; }
   .avatar { width: 76px; height: 76px; font-size: 26px; }
   .name strong { font-size: 17px; }
@@ -1009,6 +996,5 @@ textarea {
 }
 @media (max-width: 480px) {
   .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .chips a:last-child { display: none; }
 }
 </style>

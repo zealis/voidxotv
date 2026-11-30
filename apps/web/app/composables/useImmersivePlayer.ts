@@ -540,7 +540,7 @@ export function useImmersivePlayer(options: PlayerOptions = {}) {
 
   // 预载窗口内某条：补齐 media → 建实例 → 缓冲头部。
   async function warm(item: FeedItem): Promise<void> {
-    if (item.type === 'image' || item.media.mode === 'image') return
+    if (item.unlocked === false || item.type === 'image' || item.media.mode === 'image') return
     if (pool.has(item.slug)) return
     if (warmingSlugs.has(item.slug)) return
     warmingSlugs.add(item.slug)
@@ -589,7 +589,7 @@ export function useImmersivePlayer(options: PlayerOptions = {}) {
     const to = index + Math.max(0, window.forward)
     for (let i = from; i <= to; i += 1) {
       const item = items[i]
-      if (!item) continue
+      if (!item || item.unlocked === false) continue
       keep.add(item.slug)
       if (i !== index) void warm(item)
     }
@@ -607,6 +607,10 @@ export function useImmersivePlayer(options: PlayerOptions = {}) {
 
   // ── 切换当前条目 ──────────────────────────────────────────────
   async function load(item: FeedItem): Promise<void> {
+    if (item.unlocked === false) {
+      pause()
+      return
+    }
     restoreAudioOnce()
     const previous = activeSlug ? pool.get(activeSlug) : undefined
     if (previous && previous.slug !== item.slug) {

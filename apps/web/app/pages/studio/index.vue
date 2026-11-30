@@ -66,6 +66,7 @@ const asyncState = useAsyncState({ keepOnError: true })
 const { phase, errorText, partial, retrying } = asyncState
 
 const data = ref<Analytics | null>(null)
+const wallet = ref<{ cash_balance: number; coin_balance: number } | null>(null)
 const days = ref<7 | 30>(7)
 const loading = ref(false)
 const checking = ref(true)
@@ -108,8 +109,12 @@ async function load() {
   loading.value = true
   message.value = ''
   await asyncState.run(async () => {
-    const value = await api<Analytics>(`/api/v1/me/analytics?days=${days.value}`)
+    const [value, walletData] = await Promise.all([
+      api<Analytics>(`/api/v1/me/analytics?days=${days.value}`),
+      api<{ wallet: { cash_balance: number; coin_balance: number } }>('/api/v1/wallet').catch(() => null),
+    ])
     data.value = value
+    wallet.value = walletData?.wallet || null
     return value
   })
   loading.value = false
@@ -173,6 +178,11 @@ onMounted(async () => {
           variant="cards" @retry="load()"
         >
           <template v-if="data">
+      <section v-if="wallet" class="panel earnings" aria-label="创作收益余额">
+        <div><span>现金币收益</span><strong>¥{{ (wallet.cash_balance / 100).toFixed(2) }}</strong></div>
+        <div><span>站内币收益</span><strong>{{ wallet.coin_balance }}</strong></div>
+        <NuxtLink to="/wallet">查看钱包与流水</NuxtLink>
+      </section>
       <section class="cards" aria-label="周期数据">
         <article v-for="card in cards" :key="card.key" class="card">
           <span class="label">{{ card.label }}</span>
@@ -254,6 +264,12 @@ onMounted(async () => {
   background: transparent; color: var(--vp-tool-text-2); font-size: 12px;
 }
 .range button.on { background: var(--vp-tool-accent-soft); color: var(--vp-tool-accent-ink); font-weight: 600; }
+
+.earnings { display: flex; align-items: center; gap: 28px; }
+.earnings > div { display: grid; gap: 4px; }
+.earnings span { font-size: 11px; color: var(--vp-tool-text-2); }
+.earnings strong { font-size: 20px; }
+.earnings a { margin-left: auto; color: var(--vp-tool-accent-ink); font-size: 12px; }
 
 .studio-tabs { max-width: var(--vp-layout-content-max); margin: 0 auto 14px; display: flex; gap: 6px; }
 .studio-tabs button {

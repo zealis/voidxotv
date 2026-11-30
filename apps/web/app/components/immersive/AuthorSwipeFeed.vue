@@ -77,6 +77,7 @@ function detailTags(item: FeedItem): string[] {
 const rawCollapsed = computed(() => {
   const item = currentItem.value
   if (!item) return chromeCollapsed.value
+  if (item.unlocked === false) return true
   if (item.type === 'image') return !imageNavPinned.value
   if (switching.value || !player.state.ready) return true
   return player.state.playing
@@ -153,19 +154,17 @@ async function activateCurrent() {
   try {
     const full = await detail(item.slug)
     if (ticket !== activation) return
-    feed.value[current.value] = {
-      ...item,
-      media: full.media,
-      images: full.images.length ? full.images : item.images,
-      tags: full.tags,
-      declarations: full.declarations,
-    }
+    Object.assign(item, full)
   } catch {
     if (ticket !== activation) return
   }
 
   const active = feed.value[current.value]
   if (!active || ticket !== activation) return
+  if (active.unlocked === false) {
+    player.pause()
+    return
+  }
   const root = scroller.value
   const slot = root?.querySelector<HTMLElement>(`[data-feed-index="${current.value}"] .media-slot`)
   player.attach(slot || null)
@@ -175,6 +174,17 @@ async function activateCurrent() {
   player.prepare(feed.value, current.value, mediaWindow())
   preloadNeighbours()
   if (current.value >= feed.value.length - 3) void loadMore()
+}
+
+async function onUnlocked(entry: FeedItem) {
+  const index = feed.value.findIndex((item) => item.id === entry.id)
+  if (index < 0) return
+  Object.assign(feed.value[index]!, entry)
+  if (index !== current.value) return
+  const root = scroller.value
+  const slot = root?.querySelector<HTMLElement>(`[data-feed-index="${current.value}"] .media-slot`)
+  player.attach(slot || null)
+  await player.load(entry)
 }
 
 function observeFeedItems() {
@@ -406,6 +416,7 @@ onBeforeUnmount(() => {
           @pip="player.requestPiP()" @fullscreen="player.toggleFullscreen()"
           @notice="notify($event)"
           @retry="currentItem && player.load(currentItem)"
+          @unlocked="onUnlocked"
         />
         <div v-else class="placeholder">
           <img v-if="item.media.poster_url" :src="item.media.poster_url" alt="" loading="lazy" />

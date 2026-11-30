@@ -59,6 +59,11 @@ export interface FeedItem {
   // 当前登录查看者自己的点赞 / 收藏标记（§6.2）：匿名响应省略，缺省视为未点亮。
   liked?: boolean
   favorited?: boolean
+  // 付费权益：锁定时后端不会下发正片地址，只保留封面与价格。
+  access_mode?: 'free' | 'cash' | 'coins'
+  price_amount?: number
+  currency?: 'cash' | 'coins'
+  unlocked?: boolean
 }
 
 export interface FeedResponse {

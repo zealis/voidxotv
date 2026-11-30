@@ -669,6 +669,22 @@ func (h *Handler) downloadImage(w http.ResponseWriter, r *http.Request) {
 		h.writeError(w, r, err)
 		return
 	}
+	if h.access != nil {
+		viewerID := int64(0)
+		if principal, ok := h.auth.OptionalPrincipal(r); ok {
+			viewerID = principal.UserID
+		}
+		allowed, err := h.access.CanAccessMedia(r.Context(), id, viewerID)
+		if err != nil {
+			h.writeError(w, r, err)
+			return
+		}
+		if !allowed {
+			httpserver.Error(w, http.StatusNotFound, "not_found", "内容不存在",
+				httpserver.RequestIDFromContext(r.Context()))
+			return
+		}
+	}
 	if driver != "s3" || key == "" {
 		httpserver.Error(w, http.StatusNotFound, "not_found", "内容不存在",
 			httpserver.RequestIDFromContext(r.Context()))

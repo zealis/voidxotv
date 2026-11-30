@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/yejie/voidxotv/internal/modules/auth"
+	"github.com/yejie/voidxotv/internal/modules/billing"
 	"github.com/yejie/voidxotv/internal/modules/content"
 	"github.com/yejie/voidxotv/internal/modules/notifications"
 	"github.com/yejie/voidxotv/internal/modules/playback"
@@ -20,6 +21,10 @@ import (
 	"github.com/yejie/voidxotv/internal/platform/ratelimit"
 )
 
+type AccessChecker interface {
+	Access(ctx context.Context, contentID, viewerID int64) (billing.AccessResult, error)
+}
+
 type Handler struct {
 	repo       *Repository
 	playback   *playback.Handler
@@ -27,6 +32,7 @@ type Handler struct {
 	content    *content.Service
 	auth       *auth.Handler
 	publicRead bool
+	access     AccessChecker
 	// ranking 为 "rule"（默认，§9.3 可解释规则）或 "newest"（回退）。
 	ranking       string
 	candidateDays int
@@ -37,6 +43,8 @@ type Handler struct {
 
 // SetRateLimiter 注入写接口限流器。
 func (h *Handler) SetRateLimiter(limiter *ratelimit.Limiter) { h.rate = limiter }
+
+func (h *Handler) SetAccessChecker(checker AccessChecker) { h.access = checker }
 
 func NewHandler(repo *Repository, playbackHandler *playback.Handler, store *objectstore.Store,
 	contentService *content.Service, authHandler *auth.Handler, publicRead bool,
@@ -104,7 +112,7 @@ fetchLoop:
 			return
 		}
 		for _, entry := range rows {
-			item, err := h.compose(r.Context(), entry, false)
+			item, err := h.compose(r.Context(), entry, false, 0)
 			if err != nil {
 				// 缺产物的条目直接跳过（§3.2 媒体可用性），不影响整页。
 				h.log.Warn("feed: skip item", "content_id", entry.ID, "error", err)
@@ -153,7 +161,7 @@ func (h *Handler) topic(w http.ResponseWriter, r *http.Request) {
 	}
 	items := make([]Item, 0, len(rows))
 	for _, entry := range rows {
-		item, err := h.compose(r.Context(), entry, false)
+		item, err := h.compose(r.Context(), entry, false, 0)
 		if err != nil {
 			// 缺产物的条目直接跳过（§3.2 媒体可用性），不影响整页。
 			h.log.Warn("feed: skip item", "content_id", entry.ID, "error", err)
@@ -213,7 +221,7 @@ func (h *Handler) list(w http.ResponseWriter, r *http.Request) {
 
 	items := make([]Item, 0, len(rows))
 	for _, entry := range rows {
-		item, err := h.compose(r.Context(), entry, false)
+		item, err := h.compose(r.Context(), entry, false, viewerID)
 		if err != nil {
 			// A single broken asset must not blank the whole stream.
 			h.log.Warn("feed: skip item", "content_id", entry.ID, "error", err)
@@ -300,7 +308,7 @@ func (h *Handler) detail(w http.ResponseWriter, r *http.Request) {
 		Description: entry.Description, AuthorID: entry.AuthorID, Handle: handle,
 		PublishedAt: entry.PublishedAt, DurationMS: entry.DurationMS,
 		Origin: entry.Origin, SourceURL: entry.SourceURL,
-	}, true)
+	}, true, viewerID)
 	if err != nil {
 		// 已发布但产物缺失的内容对外等同不存在，不暴露「存在但坏了」。
 		if errors.Is(err, ErrNoPlayableSource) {
@@ -380,16 +388,30 @@ func (h *Handler) enrichListMeta(ctx context.Context, items []Item) {
 // Compose builds the public item for a listing row. Search and category pages
 // reuse it so poster/HLS/HEVC rules never diverge between surfaces.
 func (h *Handler) Compose(ctx context.Context, entry Entry, full bool) (Item, error) {
-	return h.compose(ctx, entry, full)
+	return h.compose(ctx, entry, full, 0)
 }
 
-func (h *Handler) compose(ctx context.Context, entry row, full bool) (Item, error) {
+func (h *Handler) ComposeForViewer(ctx context.Context, entry Entry, full bool, viewerID int64) (Item, error) {
+	return h.compose(ctx, entry, full, viewerID)
+}
+
+func (h *Handler) compose(ctx context.Context, entry row, full bool, viewerID int64) (Item, error) {
+	access := billing.AccessResult{Unlocked: true, AccessMode: "free"}
+	if h.access != nil {
+		var err error
+		access, err = h.access.Access(ctx, entry.ID, viewerID)
+		if err != nil {
+			return Item{}, err
+		}
+	}
 	item := Item{
 		ID: entry.ID, Slug: entry.Slug, Type: entry.Type,
 		Title: entry.Title, Description: entry.Description,
 		Author:      Author{ID: entry.AuthorID, Handle: entry.Handle, DisplayName: entry.DisplayName},
 		PublishedAt: entry.PublishedAt,
 		Origin:      entry.Origin, SourceURL: entry.SourceURL,
+		AccessMode: access.AccessMode, PriceAmount: access.PriceAmount,
+		Currency: access.Currency, Unlocked: access.Unlocked,
 	}
 	// 详情才带位置信息（§8 发布设置）：列表不查，省一次 join；图集与视频都要。
 	if full {
@@ -424,12 +446,19 @@ func (h *Handler) compose(ctx context.Context, entry row, full bool) (Item, erro
 
 	// Image galleries have no transcode manifest: their first image is the cover.
 	if entry.Type == "image" {
-		addresses, err := h.images(ctx, entry.ID)
+		addresses, err := h.images(ctx, entry.ID, access.AccessMode != "free")
 		if err != nil {
 			return item, err
 		}
+		if !access.Unlocked && len(addresses) > 1 {
+			addresses = addresses[:1]
+		}
 		item.Images = addresses
-		item.Media = Media{Mode: "image", Status: "ready"}
+		if !access.Unlocked {
+			item.Media = Media{Mode: "image", Status: "locked", Signed: access.AccessMode != "free"}
+		} else {
+			item.Media = Media{Mode: "image", Status: "ready"}
+		}
 		if len(addresses) > 0 {
 			item.Media.PosterURL = addresses[0]
 		}
@@ -437,10 +466,10 @@ func (h *Handler) compose(ctx context.Context, entry row, full bool) (Item, erro
 	}
 
 	contentRow := entry.asContent()
-	signed := !h.publicRead || contentRow.Visibility != "public"
+	signed := !h.publicRead || contentRow.Visibility != "public" || access.AccessMode != "free"
 	var result playback.Playback
 	var err error
-	if full {
+	if full && access.Unlocked {
 		result, err = h.playback.Build(ctx, contentRow, signed)
 	} else {
 		result, err = h.playback.Summary(ctx, contentRow, signed)
@@ -453,6 +482,14 @@ func (h *Handler) compose(ctx context.Context, entry row, full bool) (Item, erro
 	if result.Mode == "none" ||
 		(result.MediaURL == "" && result.MasterPlaylist == "" && len(result.Playlists) == 0) {
 		return item, ErrNoPlayableSource
+	}
+	if !access.Unlocked {
+		item.SourceURL = ""
+		item.Media = Media{
+			Mode: result.Mode, PosterURL: result.PosterURL, DurationMS: result.DurationMS,
+			Status: "locked", Signed: access.AccessMode != "free",
+		}
+		return item, nil
 	}
 	item.Media = Media{
 		Mode: result.Mode, PosterURL: result.PosterURL, MediaURL: result.MediaURL,
@@ -529,7 +566,7 @@ func (h *Handler) applyViewerMarks(ctx context.Context, viewerID int64, items []
 	}
 }
 
-func (h *Handler) images(ctx context.Context, contentID int64) ([]string, error) {
+func (h *Handler) images(ctx context.Context, contentID int64, forceSigned bool) ([]string, error) {
 	addresses, err := h.repo.Gallery(ctx, contentID)
 	if err != nil {
 		return nil, err
@@ -541,13 +578,21 @@ func (h *Handler) images(ctx context.Context, contentID int64) ([]string, error)
 			continue
 		}
 		if driver == "s3" {
-			// 公开读关闭时 PublicURL 会 403；与播放地址同口径改为短时签名 GET。
-			// 生产开启公共读后两者都是稳定 CDN 路径，与图片 sitemap 一致。
-			resolved, err := h.store.MediaURL(ctx, key)
-			if err != nil {
-				return nil, fmt.Errorf("feed: gallery url: %w", err)
+			if forceSigned {
+				resolved, err := h.store.PresignGet(ctx, key, objectstore.PlaybackTTL)
+				if err != nil {
+					return nil, fmt.Errorf("feed: gallery url: %w", err)
+				}
+				key = resolved
+			} else {
+				// 公开读关闭时 PublicURL 会 403；与播放地址同口径改为短时签名 GET。
+				// 生产开启公共读后两者都是稳定 CDN 路径，与图片 sitemap 一致。
+				resolved, err := h.store.MediaURL(ctx, key)
+				if err != nil {
+					return nil, fmt.Errorf("feed: gallery url: %w", err)
+				}
+				key = resolved
 			}
-			key = resolved
 		}
 		// driver=local_temp keys are dev-only static demo paths (e.g. /demo/c1.jpeg).
 		result = append(result, key)
