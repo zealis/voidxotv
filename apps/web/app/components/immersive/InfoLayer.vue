@@ -1,7 +1,7 @@
 <script setup lang="ts">
 // 底部信息层（UI 规范 §6.3）：作者、文案（默认两行）、话题、自主声明、音乐条胶囊。
 // 文案不放在玻璃面板上，可读性由画面底部渐变遮罩保证。
-import type { ContentLabel } from '~/composables/useFeed'
+import { tagSearchPath, type ContentLabel } from '~/composables/useFeed'
 
 const props = defineProps<{
   /** 作者显示名：默认昵称「用户 + 夜街号」，后台可改。 */
@@ -52,7 +52,10 @@ const timeLabel = computed(() => publishedLabel(props.publishedAt))
       {{ props.expanded ? '收起' : '展开' }}
     </button>
     <div v-if="props.tags.length" class="tags">
-      <span v-for="tag in props.tags" :key="tag">{{ tag }}</span>
+      <NuxtLink
+        v-for="tag in props.tags" :key="tag" :to="tagSearchPath(tag)"
+        :aria-label="`搜索标签 ${tag}`"
+      >{{ tag }}</NuxtLink>
     </div>
     <div v-if="props.declarations?.length" class="declarations" aria-label="自主声明">
       <span v-for="declaration in props.declarations?.slice(0, 1)" :key="declaration.slug">{{ declaration.name }}</span>
@@ -149,6 +152,10 @@ const timeLabel = computed(() => publishedLabel(props.publishedAt))
   pointer-events: auto;
 }
 .tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; font-size: 13px; color: #d8b7ff; }
+.tags a { color: inherit; text-decoration: none; pointer-events: auto; }
+.tags a:hover,
+.tags a:focus-visible { font-weight: 700; }
+.tags a:focus-visible { outline: 2px solid var(--vp-im-accent); outline-offset: 2px; border-radius: 2px; }
 /* 自主声明不做胶囊框：与位置、文案同属一层文字信息，加框会显得像按钮，
    也会和下方的话题标签抢视觉。
    文字用次级灰：它是补充说明，不该和文案抢亮度（文案是主色）。 */

@@ -60,6 +60,7 @@ const total = ref(props.count)
 const cursor = ref<string | number | null>(null)
 const loading = ref(false)
 const posting = ref(false)
+let loadSequence = 0
 const draft = ref('')
 const sentDraft = ref('')
 // 待发送的 GIF：选图后先挂在输入框上方预览，发送时和文字一起提交（正文里存 [[gif:url]]）。
@@ -298,6 +299,7 @@ watch(() => props.open, async (open) => {
 })
 
 watch(() => props.contentId, () => {
+  loadSequence += 1
   // 切换条目后清空状态，避免上一个作品的评论串场。
   items.value = []
   cursor.value = null
@@ -319,19 +321,21 @@ function setTotal(value: number) {
 
 async function load(reset = true) {
   if (!props.contentId) return
+  const ticket = ++loadSequence
   loading.value = true
   try {
     const suffix = reset || cursor.value === null ? '' : `&cursor=${encodeURIComponent(String(cursor.value))}`
     const data = await api<{ items: CommentItem[]; total: number; next_cursor: string | number | null }>(
       `/api/v1/contents/${props.contentId}/comments?limit=20${suffix}`,
     )
+    if (ticket !== loadSequence) return
     items.value = reset ? data.items : [...items.value, ...data.items]
     cursor.value = data.next_cursor
     setTotal(data.total)
   } catch (error) {
-    notice.value = errorMessage(error)
+    if (ticket === loadSequence) notice.value = errorMessage(error)
   } finally {
-    loading.value = false
+    if (ticket === loadSequence) loading.value = false
   }
 }
 

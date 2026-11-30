@@ -104,6 +104,11 @@ export function mergeDetailTags(dbTags: string[], description: string): string[]
   return result
 }
 
+export function tagSearchPath(tag: string): string {
+  const term = tag.trim().replace(/^#+/, '')
+  return term ? `/search?q=${encodeURIComponent(term)}` : '/search'
+}
+
 export function useFeed() {
   const { api } = useApi()
 

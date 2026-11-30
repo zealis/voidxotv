@@ -395,9 +395,11 @@ func (h *Handler) recentMentionHandles(ctx context.Context, userID int64) ([]str
 // ── 评论（§6.5 评论抽屉：分页列表、楼中楼回复、@提及通知）──────────
 
 type Comment struct {
-	ID     int64  `json:"id"`
-	Body   string `json:"body"`
-	Handle string `json:"handle"`
+	hotTier  int
+	hotScore int64
+	ID       int64  `json:"id"`
+	Body     string `json:"body"`
+	Handle   string `json:"handle"`
 	// DisplayName 是展示用昵称（默认「用户 + 夜街号」）；Handle 只用于 @ 提及与定位用户。
 	DisplayName string `json:"display_name"`
 	// AvatarURL 是可直接访问的头像地址；未设置头像时为空，前端回退到默认图标。
@@ -444,62 +446,20 @@ func (h *Handler) listComments(w http.ResponseWriter, r *http.Request) {
 	if limit <= 0 || limit > 50 {
 		limit = 20
 	}
-	cursor, _ := strconv.ParseInt(r.URL.Query().Get("cursor"), 10, 64)
-	if cursor < 0 {
-		cursor = 0
-	}
+	rawCursor := strings.TrimSpace(r.URL.Query().Get("cursor"))
 
 	// 当前访客的点赞态按请求即时算，匿名传 0；不进公共缓存口径。
 	var viewerID int64
 	if principal, ok := h.auth.OptionalPrincipal(r); ok {
 		viewerID = principal.UserID
 	}
-	rows, err := h.db.Query(r.Context(), `
-		SELECT c.id, c.body, u.handle,
-		       COALESCE(NULLIF(btrim(u.display_name), ''), u.handle),
-		       COALESCE(u.avatar_key, ''),
-		       u.role = 'creator',
-		       c.created_at, c.user_id,
-		       (SELECT count(*) FROM comment_likes cl WHERE cl.comment_id = c.id),
-		       ($4 > 0 AND EXISTS (SELECT 1 FROM comment_likes cl
-		           WHERE cl.comment_id = c.id AND cl.user_id = $4)),
-		       (SELECT count(*) FROM comments rep
-		        WHERE rep.parent_id = c.id AND rep.status = 'visible')
-		FROM comments c JOIN users u ON u.id = c.user_id
-		WHERE c.content_id = $1 AND c.status = 'visible' AND c.parent_id IS NULL
-		  AND ($2 = 0 OR c.id < $2)
-		ORDER BY c.id DESC LIMIT $3`, id, cursor, limit+1, viewerID)
+	items, next, err := h.commentPage(r.Context(), id, viewerID, rawCursor, limit)
 	if err != nil {
-		h.fail(w, r, err)
-		return
-	}
-	defer rows.Close()
-
-	items := []Comment{}
-	for rows.Next() {
-		var item Comment
-		if err := rows.Scan(&item.ID, &item.Body, &item.Handle, &item.DisplayName,
-			&item.avatarKey, &item.VerifiedCreator, &item.CreatedAt, &item.UserID,
-			&item.LikeCount, &item.Liked, &item.ReplyCount); err != nil {
-			h.fail(w, r, err)
-			return
-		}
-		items = append(items, item)
-	}
-	if err := rows.Err(); err != nil {
 		h.fail(w, r, err)
 		return
 	}
 	for i := range items {
 		items[i].AvatarURL = h.avatarURL(r.Context(), items[i].avatarKey)
-	}
-	hasMore := len(items) > limit
-	if hasMore {
-		items = items[:limit]
-	}
-	var next any
-	if hasMore && len(items) > 0 {
-		next = items[len(items)-1].ID
 	}
 
 	// total 含回复：评论抽屉标题与 feed 角标用的都是这个口径。
@@ -513,6 +473,109 @@ func (h *Handler) listComments(w http.ResponseWriter, r *http.Request) {
 	httpserver.JSON(w, http.StatusOK, map[string]any{
 		"items": items, "total": total, "next_cursor": next, "count": len(items),
 	})
+}
+
+type hotCommentCursor struct {
+	tier  int
+	score int64
+	at    time.Time
+	id    int64
+}
+
+func parseHotCommentCursor(raw string) (hotCommentCursor, error) {
+	if raw == "" {
+		return hotCommentCursor{}, nil
+	}
+	parts := strings.Split(raw, ":")
+	if len(parts) != 5 || parts[0] != "h" {
+		return hotCommentCursor{}, fmt.Errorf("%w: 评论游标无效", admin.ErrInvalidInput)
+	}
+	tier, err := strconv.Atoi(parts[1])
+	if err != nil || tier < 0 || tier > 2 {
+		return hotCommentCursor{}, fmt.Errorf("%w: 评论游标无效", admin.ErrInvalidInput)
+	}
+	score, err := strconv.ParseInt(parts[2], 10, 64)
+	if err != nil || score < 0 {
+		return hotCommentCursor{}, fmt.Errorf("%w: 评论游标无效", admin.ErrInvalidInput)
+	}
+	nano, err := strconv.ParseInt(parts[3], 10, 64)
+	if err != nil {
+		return hotCommentCursor{}, fmt.Errorf("%w: 评论游标无效", admin.ErrInvalidInput)
+	}
+	id, err := strconv.ParseInt(parts[4], 10, 64)
+	if err != nil || id <= 0 {
+		return hotCommentCursor{}, fmt.Errorf("%w: 评论游标无效", admin.ErrInvalidInput)
+	}
+	return hotCommentCursor{tier: tier, score: score, at: time.Unix(0, nano).UTC(), id: id}, nil
+}
+
+func (h *Handler) commentPage(ctx context.Context, contentID, viewerID int64, rawCursor string, limit int) ([]Comment, any, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 20
+	}
+	cursor, err := parseHotCommentCursor(rawCursor)
+	if err != nil {
+		return nil, nil, err
+	}
+	rows, err := h.db.Query(ctx, `
+		WITH ranked AS (
+			SELECT c.id, c.body, u.handle,
+			       COALESCE(NULLIF(btrim(u.display_name), ''), u.handle) AS display_name,
+			       COALESCE(u.avatar_key, '') AS avatar_key,
+			       u.role = 'creator' AS verified_creator,
+			       c.created_at, c.user_id,
+			       (SELECT count(*) FROM comment_likes cl WHERE cl.comment_id = c.id) AS like_count,
+			       ($2 > 0 AND EXISTS (SELECT 1 FROM comment_likes cl
+			           WHERE cl.comment_id = c.id AND cl.user_id = $2)) AS liked,
+			       (SELECT count(*) FROM comments rep
+			        WHERE rep.parent_id = c.id AND rep.status = 'visible') AS reply_count,
+			       CASE
+			           WHEN $2 > 0 AND c.user_id = $2 THEN 0
+			           WHEN c.user_id = ct.author_id THEN 1
+			           ELSE 2
+			       END AS tier,
+			       (SELECT count(*) FROM comment_likes cl WHERE cl.comment_id = c.id) * 3
+			         + (SELECT count(*) FROM comments rep
+			            WHERE rep.parent_id = c.id AND rep.status = 'visible') * 2 AS hot_score
+			FROM comments c
+			JOIN users u ON u.id = c.user_id
+			JOIN contents ct ON ct.id = c.content_id
+			WHERE c.content_id = $1 AND c.status = 'visible' AND c.parent_id IS NULL
+		)
+		SELECT id, body, handle, display_name, avatar_key, verified_creator,
+		       created_at, user_id, like_count, liked, reply_count, tier, hot_score
+		FROM ranked
+		WHERE ($4 = false OR tier > $5
+		  OR (tier = $5 AND (hot_score, created_at, id) < ($6, $7, $8)))
+		ORDER BY tier ASC, hot_score DESC, created_at DESC, id DESC
+		LIMIT $3`, contentID, viewerID, limit+1, rawCursor != "", cursor.tier, cursor.score, cursor.at, cursor.id)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer rows.Close()
+	items := []Comment{}
+	for rows.Next() {
+		var item Comment
+		if err := rows.Scan(&item.ID, &item.Body, &item.Handle, &item.DisplayName,
+			&item.avatarKey, &item.VerifiedCreator, &item.CreatedAt, &item.UserID,
+			&item.LikeCount, &item.Liked, &item.ReplyCount, &item.hotTier, &item.hotScore); err != nil {
+			return nil, nil, err
+		}
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, nil, err
+	}
+	hasMore := len(items) > limit
+	if hasMore {
+		items = items[:limit]
+	}
+	var next any
+	if hasMore && len(items) > 0 {
+		last := items[len(items)-1]
+		next = fmt.Sprintf("h:%d:%d:%d:%d", last.hotTier, last.hotScore, last.CreatedAt.UnixNano(), last.ID)
+	}
+	return items, next, nil
 }
 
 // listReplies 返回一条顶层评论的可见回复（正序，游标分页），带「回复 @某人」标识。
