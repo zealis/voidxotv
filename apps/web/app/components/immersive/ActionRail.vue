@@ -1,5 +1,5 @@
 <script setup lang="ts">
-// 右侧操作栏（UI 规范 §6.2）：圆形玻璃底仅用于按钮，头像使用实色描边。
+// 右侧操作栏（UI 规范 §6.2）：圆形玻璃底仅用于按钮，头像保持无描边。
 // 低频的「晚点再看」与「举报」收进分享下方三个点的菜单，避免操作栏被次要动作拉长。
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { FeedItem } from '~/composables/useFeed'
@@ -53,6 +53,9 @@ const reportItem = ref<HTMLButtonElement | null>(null)
 const deleteItem = ref<HTMLButtonElement | null>(null)
 const pinItem = ref<HTMLButtonElement | null>(null)
 const viewerID = ref(0)
+const viewerLoaded = ref(false)
+const showFollow = computed(() => viewerLoaded.value
+  && viewerID.value !== props.item.author.id && !props.following)
 const pinning = ref(false)
 const confirmingDelete = ref(false)
 let deleteTimer: ReturnType<typeof setTimeout> | null = null
@@ -67,6 +70,7 @@ const authorHref = computed(() => viewerID.value === props.item.author.id
 onMounted(async () => {
   const me = await getMe()
   viewerID.value = me?.user_id || 0
+  viewerLoaded.value = true
 })
 
 // 「下载原图」指向下载接口：服务端校验作品公开可见后返回短时签名地址，
@@ -220,11 +224,11 @@ onBeforeUnmount(() => {
         >{{ authorInitial }}</span>
       </NuxtLink>
       <button
-        type="button" class="follow" :class="{ following: props.following }"
-        :aria-label="props.following ? '已关注，点击取消' : '关注作者'"
+        v-if="showFollow"
+        type="button" class="follow" aria-label="关注作者"
         @click="emit('follow')"
       >
-        <ImIcon :name="props.following ? 'check' : 'follow'" :size="14" />
+        <ImIcon name="follow" :size="14" />
       </button>
     </div>
 
@@ -326,7 +330,7 @@ onBeforeUnmount(() => {
 }
 .avatar-wrap {
   position: relative;
-  /* 固定成头像边框盒尺寸：img 是行内替换元素，直接用内容盒会把基线以下的
+  /* 固定成头像盒尺寸：img 是行内替换元素，直接用内容盒会把基线以下的
      行距空档算进来，导致 + 号被压到头像下方而不是骑在下缘。 */
   width: 50px;
   height: 50px;
@@ -334,20 +338,14 @@ onBeforeUnmount(() => {
 }
 .avatar {
   display: block;
-  /* 边框计入宽高，保证 50px 就是头像可见圆的外径。 */
-  box-sizing: border-box;
   width: 100%;
   height: 100%;
   border-radius: 50%;
   object-fit: cover;
-  border: 2px solid var(--vp-im-text-primary);
   background: var(--vp-im-surface);
-  transition: border-color 160ms ease;
 }
-/* 头像整块是可点的链接，占满 50px 头像盒；hover 只把描边染成品牌粉，不加底框。 */
 .avatar-link { display: block; width: 100%; height: 100%; border-radius: 50%; cursor: pointer; }
-.avatar-link:hover .avatar { border-color: var(--vp-im-accent); }
-/* 首字占位：与 img 同尺寸同描边，文字居中；底色由 avatarTint() 按用户 id 生成。 */
+/* 首字占位：与 img 同尺寸，文字居中；底色由 avatarTint() 按用户 id 生成。 */
 .avatar-fallback {
   display: grid;
   place-items: center;
@@ -377,7 +375,6 @@ onBeforeUnmount(() => {
   background: var(--vp-im-accent);
   cursor: pointer;
 }
-.follow.following { background: var(--vp-im-surface-raised); color: var(--vp-im-text-secondary); }
 /* 按钮 = 圆底 + 圆外计数：图标只占圆底中间，文字落在圆外（UI §6.2 改版）。
    圆底用半透明白，不再套 vp-glass 的描边，避免 44px 圆里塞 30px 图标顶着边框。 */
 .action {

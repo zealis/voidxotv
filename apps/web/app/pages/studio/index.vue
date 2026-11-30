@@ -99,29 +99,6 @@ const cards = computed(() => {
   ]
 })
 
-// 柱状图用固定 viewBox + 百分比宽度，窄屏也不会溢出。
-const chart = computed(() => {
-  const series = data.value?.series || []
-  const width = 640
-  const height = 150
-  const gap = series.length > 14 ? 2 : 6
-  const barWidth = series.length ? Math.max(2, (width - gap * (series.length - 1)) / series.length) : 0
-  const max = Math.max(1, ...series.map((point) => point.plays))
-  const bars = series.map((point, index) => {
-    const barHeight = point.plays === 0 ? 0 : Math.max(3, (point.plays / max) * (height - 24))
-    return {
-      x: index * (barWidth + gap),
-      y: height - 18 - barHeight,
-      width: barWidth,
-      height: barHeight,
-      day: point.day,
-      plays: point.plays,
-      today: index === series.length - 1,
-    }
-  })
-  return { width, height, bars, max }
-})
-
 function shortDay(day: string): string {
   const [, month, date] = day.split('-')
   return `${Number(month)}/${Number(date)}`
@@ -217,33 +194,7 @@ onMounted(async () => {
           这个周期还没有数据。发布作品并让更多人看到后，这里会出现趋势。
         </p>
 
-        <svg
-          v-else class="chart" :viewBox="`0 0 ${chart.width} ${chart.height}`"
-          preserveAspectRatio="none" role="img"
-          :aria-label="`每日播放趋势，峰值 ${chart.max} 次`"
-        >
-          <line
-            v-for="line in [0, 1, 2]" :key="line"
-            :x1="0" :x2="chart.width"
-            :y1="18 + line * ((chart.height - 36) / 2)"
-            :y2="18 + line * ((chart.height - 36) / 2)"
-            class="grid"
-          />
-          <rect
-            v-for="bar in chart.bars" :key="bar.day"
-            :x="bar.x" :y="bar.y" :width="bar.width" :height="bar.height"
-            :class="['bar', { today: bar.today }]"
-          >
-            <title>{{ bar.day }}：{{ bar.plays }} 次播放</title>
-          </rect>
-          <text :x="0" :y="chart.height - 4" class="axis">{{ shortDay(data.start) }}</text>
-          <text :x="chart.width / 2" :y="chart.height - 4" class="axis" text-anchor="middle">
-            {{ shortDay(data.series[Math.floor(data.series.length / 2)]?.day || data.end) }}
-          </text>
-          <text :x="chart.width" :y="chart.height - 4" class="axis" text-anchor="end">
-            {{ shortDay(data.end) }}
-          </text>
-        </svg>
+        <DailyPlayChart :series="data.series" />
 
         <p class="lifetime">
           累计播放 {{ number(data.lifetime.plays) }} · 累计获赞 {{ number(data.lifetime.likes) }} ·
@@ -340,11 +291,6 @@ onMounted(async () => {
 .panel-head h2 { margin: 0; font-size: 13px; font-weight: 600; }
 .panel-meta { margin-left: auto; font-size: 11px; color: var(--vp-tool-text-2); }
 
-.chart { width: 100%; height: 170px; display: block; }
-.chart .grid { stroke: var(--vp-tool-chart-grid); stroke-width: 1; }
-.chart .bar { fill: var(--vp-tool-chart-bar); opacity: 0.55; }
-.chart .bar.today { fill: var(--vp-tool-accent); opacity: 0.95; }
-.chart .axis { fill: var(--vp-tool-text-2); font-size: 10px; }
 
 .lifetime { margin: 8px 0 0; font-size: 11px; color: var(--vp-tool-text-2); }
 

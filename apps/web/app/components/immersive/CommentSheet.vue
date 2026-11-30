@@ -5,6 +5,10 @@
 import { nextTick, reactive, ref, watch } from 'vue'
 import { ApiError, errorMessage } from '~/composables/useApi'
 import { moderationAction } from '~/utils/moderationAction'
+import { detectMentionQuery, replaceMentionQuery } from '~/utils/mentionQuery'
+import type { MentionQuery } from '~/utils/mentionQuery'
+import { createMentionSearch } from '~/utils/mentionSearch'
+import type { MentionUser } from '~/utils/mentionSearch'
 
 interface CommentItem {
   id: number
@@ -79,6 +83,110 @@ const confirmDelete = ref<number | null>(null)
 const me = ref<{ id: number; handle: string } | null>(null)
 const threads = reactive<Record<number, Thread>>({})
 const input = ref<HTMLTextAreaElement | null>(null)
+const mentionPicker = ref<HTMLElement | null>(null)
+const mentionOpen = ref(false)
+const mentionQuery = ref('')
+const mentionItems = ref<MentionUser[]>([])
+const mentionActive = ref(0)
+const mentionLoading = ref(false)
+const mentionError = ref('')
+const mentionRange = ref<MentionQuery | null>(null)
+const searchMentions = createMentionSearch(async (query) => {
+  const data = await api<{ items: MentionUser[] }>(
+    `/api/v1/users/suggest?q=${encodeURIComponent(query)}&limit=8`,
+  )
+  return data.items || []
+})
+
+function closeMention(restoreFocus = false) {
+  mentionOpen.value = false
+  mentionRange.value = null
+  mentionItems.value = []
+  mentionLoading.value = false
+  mentionError.value = ''
+  searchMentions.cancel()
+  if (restoreFocus) input.value?.focus()
+}
+
+function updateMentionFromCursor() {
+  const element = input.value
+  if (!element) return
+  const range = detectMentionQuery(draft.value, element.selectionStart ?? draft.value.length)
+  mentionRange.value = range
+  if (!range) {
+    closeMention()
+    return
+  }
+  mentionOpen.value = true
+  if (mentionQuery.value !== range.query) {
+    mentionItems.value = []
+    mentionActive.value = 0
+  }
+  mentionQuery.value = range.query
+  mentionActive.value = 0
+  mentionError.value = ''
+  mentionLoading.value = true
+  searchMentions(range.query, (items, query) => {
+    if (query !== mentionQuery.value) return
+    mentionItems.value = items
+    mentionActive.value = 0
+    mentionLoading.value = false
+  }, (_error, query) => {
+    if (query !== mentionQuery.value) return
+    mentionItems.value = []
+    mentionLoading.value = false
+    mentionError.value = '搜索失败，请稍后重试'
+  })
+}
+
+function openMentionPicker() {
+  const element = input.value
+  if (!element) return
+  const start = element.selectionStart ?? draft.value.length
+  const end = element.selectionEnd ?? start
+  const before = draft.value.slice(0, start)
+  const after = draft.value.slice(end)
+  const spacer = before && !/\s/.test(before.slice(-1)) ? ' ' : ''
+  draft.value = before + spacer + '@' + after
+  const caret = start + spacer.length + 1
+  void nextTick(() => {
+    element.focus()
+    element.setSelectionRange(caret, caret)
+    clampDraft()
+    growDraft()
+    updateMentionFromCursor()
+  })
+}
+
+function pickMention(user: MentionUser) {
+  if (!mentionRange.value) return
+  const result = replaceMentionQuery(
+    draft.value,
+    mentionRange.value.start,
+    mentionRange.value.end,
+    user.handle,
+  )
+  draft.value = result.text
+  closeMention()
+  void nextTick(() => {
+    input.value?.focus()
+    input.value?.setSelectionRange(result.cursor, result.cursor)
+    clampDraft()
+    growDraft()
+  })
+}
+
+function moveMentionActive(step: number) {
+  if (!mentionItems.value.length) return
+  mentionActive.value = (mentionActive.value + step + mentionItems.value.length) % mentionItems.value.length
+}
+
+function onComposerFocusOut(event: FocusEvent) {
+  if (!mentionOpen.value) return
+  const next = event.relatedTarget as Node | null
+  if (next && mentionPicker.value?.contains(next)) return
+  closeMention()
+}
 
 // 评论框从单行起、随内容长高，最多 5 行左右；超过后框内滚动。
 // 用 scrollHeight 而不是按字符数估算：中文、换行、不同字号都能自适应。
@@ -94,14 +202,39 @@ function growDraft() {
 function onDraftInput() {
   clampDraft()
   void nextTick(growDraft)
+  updateMentionFromCursor()
 }
 
 // Enter 发送、Shift+Enter 换行；中文输入法选词时的 Enter 不拦。
 function onDraftKeydown(event: KeyboardEvent) {
-  if (event.key !== 'Enter' || event.shiftKey || event.isComposing) return
+  if (event.isComposing) return
+  if (mentionOpen.value) {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault()
+      moveMentionActive(event.key === 'ArrowDown' ? 1 : -1)
+      return
+    }
+    if (event.key === 'Enter' && !mentionLoading.value && mentionItems.value.length) {
+      event.preventDefault()
+      const user = mentionItems.value[mentionActive.value]
+      if (user) pickMention(user)
+      return
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault()
+      closeMention(true)
+      return
+    }
+  }
+  if (event.key !== 'Enter' || event.shiftKey) return
   event.preventDefault()
   void submit()
 }
+function onDraftKeyup(event: KeyboardEvent) {
+  if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Enter' || event.key === 'Escape') return
+  updateMentionFromCursor()
+}
+
 let confirmTimer: ReturnType<typeof setTimeout> | null = null
 
 // 评论点赞 / 更多菜单：点赞走服务端 toggle，先乐观更新再按返回值对齐。
@@ -153,6 +286,7 @@ watch(() => props.open, async (open) => {
   if (!open) {
     moreOpen.value = null
     reportTarget.value = null
+    closeMention()
     return
   }
   await nextTick()
@@ -175,6 +309,7 @@ watch(() => props.contentId, () => {
   pendingGif.value = ''
   postFailed.value = false
   notice.value = ''
+  closeMention()
 })
 
 function setTotal(value: number) {
@@ -297,6 +432,7 @@ async function submit() {
   draft.value = ''
   void nextTick(growDraft)
   emojiOpen.value = false
+  closeMention()
   posting.value = true
   try {
     const created = await api<CommentItem>(`/api/v1/contents/${props.contentId}/comments`, {
@@ -402,13 +538,22 @@ function insertEmoji(char: string) {
 
 // 点面板以外的地方收起；面板与触发按钮都在 emojiAnchor 里。
 function onDocPointerDown(event: PointerEvent) {
-  if (!emojiOpen.value) return
   const target = event.target as Node | null
+  if (mentionOpen.value && target
+    && !input.value?.contains(target)
+    && !emojiAnchor.value?.contains(target)
+    && !mentionPicker.value?.contains(target)) {
+    closeMention()
+  }
+  if (!emojiOpen.value) return
   if (target && emojiAnchor.value?.contains(target)) return
   emojiOpen.value = false
 }
 onMounted(() => document.addEventListener('pointerdown', onDocPointerDown))
-onBeforeUnmount(() => document.removeEventListener('pointerdown', onDocPointerDown))
+onBeforeUnmount(() => {
+  searchMentions.cancel()
+  document.removeEventListener('pointerdown', onDocPointerDown)
+})
 
 type TokenKind = 'text' | 'mention' | 'gif'
 
@@ -429,7 +574,7 @@ function pushText(result: Token[], text: string) {
 function tokens(body: string): Token[] {
   const result: Token[] = []
   // 一段正文里可能同时有 @提及 和 GIF 标记：先按这两类切，再对纯文本片段切表情。
-  const splitter = /(\[\[gif:https:\/\/[^\]\s]+\]\])|(@[a-zA-Z0-9_]{3,32})/g
+  const splitter = /(\[\[gif:https:\/\/[^\]\s]+\]\])|(@[a-zA-Z0-9_]{1,32})/g
   let cursor = 0
   for (const match of body.matchAll(splitter)) {
     const index = match.index ?? 0
@@ -614,18 +759,28 @@ function actionFor(item: { user_id: number; id: number }) {
           </button>
         </div>
         <div class="row">
-          <div class="input-wrap">
+          <div class="input-wrap" @focusout="onComposerFocusOut">
             <textarea
               ref="input" v-model="draft" rows="1" enterkeyhint="send"
               :placeholder="replyTo ? `回复 @${replyTo.name}…` : '说点什么…'"
-              aria-label="评论内容"
+              aria-label="评论内容" role="combobox" aria-autocomplete="list"
+              aria-controls="mention-listbox" :aria-expanded="mentionOpen"
+              :aria-activedescendant="mentionOpen && mentionItems.length ? `mention-option-${mentionItems[mentionActive]?.id}` : undefined"
               @input="onDraftInput" @keydown="onDraftKeydown"
+              @keyup="onDraftKeyup" @click="updateMentionFromCursor"
             />
+            <div v-if="mentionOpen" ref="mentionPicker" class="mention-layer">
+              <MentionPicker
+                :items="mentionItems" :loading="mentionLoading"
+                :active-index="mentionActive" :query="mentionQuery" :error="mentionError"
+                @pick="pickMention" @close="closeMention(true)"
+              />
+            </div>
             <!-- @ 提及与表情内嵌在输入框右端；发送交给回车 / 软键盘「发送」键。 -->
             <div ref="emojiAnchor" class="pickers">
               <button
-                type="button" class="pick" disabled
-                title="@ 提及即将上线" aria-label="@ 提及（即将上线）"
+                type="button" class="pick at" title="@ 提及" aria-label="@ 提及"
+                @click="openMentionPicker"
               >
                 <ImIcon name="at" :size="21" />
               </button>
@@ -825,6 +980,7 @@ function actionFor(item: { user_id: number; id: number }) {
    边框与底色挂在外壳上，textarea 自身透明，文字与图标才不会抢同一层。
    圆角用 20px 而不是 999px：单行 40px 高时仍是胶囊，多行加高后不会变成大圆弧。 */
 .composer .input-wrap {
+  position: relative;
   display: flex;
   align-items: flex-end;
   flex: 1 1 auto;
@@ -885,8 +1041,8 @@ function actionFor(item: { user_id: number; id: number }) {
 /* 悬停只把图标提亮，不再画一块灰色圆角底框。 */
 .composer .pick:hover:not(:disabled) { color: var(--vp-im-text-primary); }
 .composer .pick.on { color: var(--vp-im-accent); }
-/* @ 提及仍是占位：可见但不可点，视觉上比输入框弱一档。 */
-.composer .pick:disabled { cursor: not-allowed; opacity: 0.72; }
+.composer .pick.at { width: 44px; height: 44px; }
+.mention-layer { position: static; }
 /* 评论里的 GIF：限宽限高，不撑破气泡；这是外链图，加载失败时留一块底色而不是塌成 0 高。 */
 .comment-gif {
   display: block;

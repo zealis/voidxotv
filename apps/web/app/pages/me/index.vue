@@ -84,6 +84,63 @@ const { api, getMe, logout, clearCsrf } = useApi()
 const signOutArmed = ref(false)
 const signingOut = ref(false)
 let signOutTimer: ReturnType<typeof setTimeout> | null = null
+const mobileMenuOpen = ref(false)
+const mobileMenuRoot = ref<HTMLElement | null>(null)
+const mobileMenuButton = ref<HTMLButtonElement | null>(null)
+
+async function toggleMobileMenu(event: MouseEvent) {
+  mobileMenuOpen.value = !mobileMenuOpen.value
+  if (!mobileMenuOpen.value || event.detail !== 0) return
+  await nextTick()
+  mobileMenuRoot.value?.querySelector<HTMLElement>('[role="menuitem"]')?.focus()
+}
+
+async function onMobileMenuButtonKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && mobileMenuOpen.value) {
+    event.preventDefault()
+    closeMobileMenu(true)
+    return
+  }
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+  event.preventDefault()
+  if (!mobileMenuOpen.value) {
+    mobileMenuOpen.value = true
+    await nextTick()
+  }
+  const items = Array.from(mobileMenuRoot.value?.querySelectorAll<HTMLElement>('[role="menuitem"]') || [])
+  const target = event.key === 'ArrowDown' ? items[0] : items[items.length - 1]
+  target?.focus()
+}
+
+function closeMobileMenu(restoreFocus = false) {
+  if (!mobileMenuOpen.value) return
+  mobileMenuOpen.value = false
+  if (restoreFocus) mobileMenuButton.value?.focus()
+}
+
+function onMobileMenuKeydown(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    event.preventDefault()
+    closeMobileMenu(true)
+    return
+  }
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return
+  const items = Array.from(mobileMenuRoot.value?.querySelectorAll<HTMLElement>('[role="menuitem"]') || [])
+  if (!items.length) return
+  event.preventDefault()
+  const current = items.indexOf(document.activeElement as HTMLElement)
+  const step = event.key === 'ArrowDown' ? 1 : -1
+  const next = (current + step + items.length) % items.length
+  items[next]?.focus()
+}
+
+function onDocumentPointerDown(event: PointerEvent) {
+  if (!mobileMenuOpen.value) return
+  const target = event.target as Node | null
+  if (target && !mobileMenuRoot.value?.contains(target) && !mobileMenuButton.value?.contains(target)) {
+    closeMobileMenu()
+  }
+}
 
 function armSignOut() {
   if (signingOut.value) return
@@ -111,8 +168,13 @@ async function confirmSignOut() {
   signingOut.value = false
 }
 
+onMounted(() => {
+  document.addEventListener('pointerdown', onDocumentPointerDown, true)
+})
+
 onBeforeUnmount(() => {
   if (signOutTimer) clearTimeout(signOutTimer)
+  document.removeEventListener('pointerdown', onDocumentPointerDown, true)
 })
 
 const asyncState = useAsyncState({ keepOnError: true })
@@ -419,6 +481,36 @@ async function submitAppeal() {
               {{ signingOut ? '退出中…' : signOutArmed ? '确认退出' : '安全退出' }}
             </button>
           </nav>
+
+          <div ref="mobileMenuRoot" class="mobile-quick">
+            <button
+              ref="mobileMenuButton" type="button" class="mobile-menu-button"
+              aria-label="打开常用入口菜单" title="常用入口"
+              :aria-expanded="mobileMenuOpen" aria-controls="mobile-quick-menu"
+              @click="toggleMobileMenu" @keydown="onMobileMenuButtonKeydown"
+            >
+              <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                <path fill="currentColor" d="M4 21q-.425 0-.712-.288T3 20t.288-.712T4 19h16q.425 0 .713.288T21 20t-.288.713T20 21zm0-8q-.425 0-.712-.288T3 12t.288-.712T4 11h16q.425 0 .713.288T21 12t-.288.713T20 13zm0-8q-.425 0-.712-.288T3 4t.288-.712T4 3h16q.425 0 .713.288T21 4t-.288.713T20 5z" />
+              </svg>
+            </button>
+
+            <div
+              v-if="mobileMenuOpen" id="mobile-quick-menu" class="mobile-menu" role="menu"
+              aria-label="常用入口" @keydown="onMobileMenuKeydown"
+            >
+              <NuxtLink to="/studio" role="menuitem" @click="closeMobileMenu()">创作中心</NuxtLink>
+              <NuxtLink to="/me/drafts" role="menuitem" @click="closeMobileMenu()">草稿箱</NuxtLink>
+              <NuxtLink to="/library" role="menuitem" @click="closeMobileMenu()">个人库</NuxtLink>
+              <NuxtLink to="/messages" role="menuitem" @click="closeMobileMenu()">消息</NuxtLink>
+              <NuxtLink to="/settings" role="menuitem" @click="closeMobileMenu()">设置</NuxtLink>
+              <button
+                type="button" role="menuitem" :class="{ armed: signOutArmed }"
+                :disabled="signingOut" @click="armSignOut()"
+              >
+                {{ signingOut ? '退出中…' : signOutArmed ? '确认退出' : '安全退出' }}
+              </button>
+            </div>
+          </div>
         </div>
 
         <div class="hero-body">
@@ -457,7 +549,7 @@ async function submitAppeal() {
             <p v-if="profile.bio" class="bio">{{ profile.bio }}</p>
 
             <div class="chips">
-              <NuxtLink to="/settings">编辑资料</NuxtLink>
+              <NuxtLink to="/settings" class="edit-chip">编辑资料</NuxtLink>
               <NuxtLink to="/me/drafts">草稿箱</NuxtLink>
             </div>
           </div>
@@ -573,7 +665,7 @@ async function submitAppeal() {
 .hero {
   position: relative;
   padding: 16px 28px 22px;
-  overflow: hidden;
+  overflow: visible;
   background:
     radial-gradient(560px 220px at 78% -10%, rgba(124, 92, 255, 0.36), transparent 70%),
     linear-gradient(112deg, #12142d 0%, #1b1740 38%, #231a4d 62%, #111221 100%);
@@ -617,7 +709,7 @@ async function submitAppeal() {
     rgba(0, 0, 0, 0) 96%
   );
 }
-.hero-top, .hero-body { z-index: 2; }
+.hero-body { z-index: 2; }
 /* 有背景图时关掉默认斜向高光；图片与左侧渐变由 .hero-bg / .hero-shade（都 inset:0）承担。 */
 .hero--image::after { content: none; }
 .hero--image .hero-top,
@@ -648,7 +740,7 @@ async function submitAppeal() {
 .hero--image .handle { color: rgba(255, 255, 255, 0.9); }
 .hero--image .bio { color: #fff; }
 .hero-top, .hero-body { position: relative; z-index: 1; max-width: 1560px; margin: 0 auto; }
-.hero-top { display: flex; align-items: center; gap: 12px; margin-bottom: 26px; }
+.hero-top { position: relative; z-index: 3; display: flex; align-items: center; gap: 12px; margin-bottom: 26px; }
 /* 与搜索 / 消息 / 个人库等页面同一套圆形边框返回钮，不再用纯文字链接。 */
 .back {
   width: 34px; height: 34px; display: grid; place-items: center;
@@ -680,6 +772,36 @@ async function submitAppeal() {
   color: #fff; font-weight: 600;
 }
 .quick-exit:disabled { opacity: 0.6; cursor: default; }
+.mobile-quick { display: none; position: relative; margin-left: auto; }
+.mobile-menu-button {
+  width: 34px; height: 34px; display: grid; place-items: center;
+  border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.2);
+  background: rgba(10, 10, 20, 0.42); color: #fff; cursor: pointer;
+}
+.mobile-menu-button:hover { background: rgba(10, 10, 20, 0.62); }
+.mobile-menu-button:focus-visible { outline: 2px solid var(--vp-im-accent); outline-offset: 2px; }
+.mobile-menu {
+  position: absolute; top: calc(100% + 8px); right: 0; z-index: 30;
+  width: 180px; padding: 6px; display: grid; gap: 2px; box-sizing: border-box;
+  border-radius: 12px; border: 1px solid rgba(255, 255, 255, 0.14);
+  background: #12142d; box-shadow: 0 14px 36px rgba(0, 0, 0, 0.38);
+  backdrop-filter: blur(12px); isolation: isolate;
+}
+.mobile-menu a,
+.mobile-menu button {
+  display: flex; align-items: center; width: 100%; min-height: 40px; box-sizing: border-box;
+  padding: 9px 12px; border: 0; border-radius: 8px; background: transparent;
+  color: rgba(255, 255, 255, 0.86); font: inherit; font-size: 13px;
+  text-decoration: none; text-align: left; cursor: pointer;
+}
+.mobile-menu a:hover,
+.mobile-menu button:hover,
+.mobile-menu a:focus-visible,
+.mobile-menu button:focus-visible {
+  background: rgba(255, 255, 255, 0.1); color: #fff; outline: none;
+}
+.mobile-menu .armed { background: #c8322b; color: #fff; }
+.mobile-menu button:disabled { opacity: 0.6; cursor: default; }
 .hero-body { display: flex; align-items: flex-start; gap: 22px; }
 .avatar {
   width: 104px; height: 104px; flex: none; border-radius: 50%; overflow: hidden;
@@ -872,7 +994,9 @@ textarea {
 @media (max-width: 780px) {
   .hero { padding: 12px 16px 18px; }
   .hero-top { margin-bottom: 18px; }
-  .quick a:not(.publish) { display: none; }
+  .quick { display: none; }
+  .mobile-quick { display: block; }
+  .chips .edit-chip { display: none; }
   .hero-body { gap: 14px; }
   .avatar { width: 76px; height: 76px; font-size: 26px; }
   .name strong { font-size: 17px; }

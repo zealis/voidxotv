@@ -68,6 +68,7 @@ func (h *Handler) guarded(fn func(http.ResponseWriter, *http.Request)) http.Hand
 
 func (h *Handler) RegisterRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/v1/events/play", h.recordPlay)
+	mux.Handle("GET /api/v1/users/suggest", h.auth.RequireAuth(http.HandlerFunc(h.suggestMentionUsers)))
 	mux.Handle("POST /api/v1/contents/{id}/reactions", h.guarded(h.setReaction))
 	mux.HandleFunc("GET /api/v1/contents/{id}/reactions", h.getReactions)
 	mux.HandleFunc("GET /api/v1/contents/{id}/comments", h.listComments)
@@ -268,6 +269,127 @@ func (h *Handler) avatarURL(ctx context.Context, key string) string {
 		return ""
 	}
 	return url
+}
+
+type mentionUser struct {
+	ID              int64  `json:"id"`
+	Handle          string `json:"handle"`
+	DisplayName     string `json:"display_name"`
+	AvatarURL       string `json:"avatar_url"`
+	VerifiedCreator bool   `json:"verified_creator"`
+}
+
+func (h *Handler) suggestMentionUsers(w http.ResponseWriter, r *http.Request) {
+	principal, ok := auth.PrincipalFromContext(r.Context())
+	if !ok || principal.UserID <= 0 {
+		httpserver.Error(w, http.StatusUnauthorized, "unauthorized", "请先登录", httpserver.RequestIDFromContext(r.Context()))
+		return
+	}
+	query := strings.TrimSpace(r.URL.Query().Get("q"))
+	if utf8.RuneCountInString(query) > 32 {
+		httpserver.Error(w, http.StatusBadRequest, "invalid_input", "搜索内容最多 32 个字符", httpserver.RequestIDFromContext(r.Context()))
+		return
+	}
+	limit := 8
+	if raw := strings.TrimSpace(r.URL.Query().Get("limit")); raw != "" {
+		parsed, err := strconv.Atoi(raw)
+		if err != nil || parsed < 1 || parsed > 10 {
+			httpserver.Error(w, http.StatusBadRequest, "invalid_input", "limit 只支持 1–10", httpserver.RequestIDFromContext(r.Context()))
+			return
+		}
+		limit = parsed
+	}
+	if h.rate != nil && !h.rate.Guard(w, r, "mention_suggest", "提及搜索", principal.UserID, 30, time.Minute) {
+		return
+	}
+
+	recentHandles, err := h.recentMentionHandles(r.Context(), principal.UserID)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	normalized := nightid.Normalize(query)
+	pattern := "%" + query + "%"
+	rows, err := h.db.Query(r.Context(), `
+		WITH recent(handle, ord) AS (
+			SELECT handle, ord FROM unnest($2::text[]) WITH ORDINALITY AS t(handle, ord)
+		), ranked AS (
+			SELECT u.id, u.handle, u.display_name, COALESCE(u.avatar_key, '') AS avatar_key, u.role,
+				CASE
+					WHEN $4 <> '' AND u.handle = $3 THEN -1
+					WHEN r.handle IS NOT NULL THEN 0
+					WHEN f1.follower_id IS NOT NULL AND f2.follower_id IS NOT NULL THEN 2
+					WHEN f1.follower_id IS NOT NULL THEN 3
+					ELSE 9
+				END AS tier,
+				COALESCE(r.ord, 2147483647) AS ord
+			FROM users u
+			LEFT JOIN recent r ON r.handle = u.handle
+			LEFT JOIN follows f1 ON f1.follower_id = $1 AND f1.followee_id = u.id
+			LEFT JOIN follows f2 ON f2.follower_id = u.id AND f2.followee_id = $1
+			WHERE u.status = 'active' AND u.id <> $1
+			  AND (
+				($4 = '' AND (r.handle IS NOT NULL OR f1.follower_id IS NOT NULL))
+				OR ($4 <> '' AND (u.handle = $3 OR u.display_name ILIKE $5))
+			  )
+		)
+		SELECT id, handle, display_name, COALESCE(avatar_key, ''), role
+		FROM ranked
+		ORDER BY tier, ord, id
+		LIMIT $6`, principal.UserID, recentHandles, normalized, query, pattern, limit)
+	if err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	defer rows.Close()
+	items := []mentionUser{}
+	for rows.Next() {
+		var item mentionUser
+		var avatarKey, role string
+		if err := rows.Scan(&item.ID, &item.Handle, &item.DisplayName, &avatarKey, &role); err != nil {
+			h.fail(w, r, err)
+			return
+		}
+		item.AvatarURL = h.avatarURL(r.Context(), avatarKey)
+		item.VerifiedCreator = role == "creator"
+		items = append(items, item)
+	}
+	if err := rows.Err(); err != nil {
+		h.fail(w, r, err)
+		return
+	}
+	httpserver.JSON(w, http.StatusOK, map[string]any{"items": items})
+}
+
+func (h *Handler) recentMentionHandles(ctx context.Context, userID int64) ([]string, error) {
+	rows, err := h.db.Query(ctx, `
+		SELECT body FROM comments
+		WHERE user_id = $1 AND status = 'visible'
+		ORDER BY created_at DESC LIMIT 100`, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	seen := map[string]struct{}{}
+	handles := []string{}
+	for rows.Next() {
+		var body string
+		if err := rows.Scan(&body); err != nil {
+			return nil, err
+		}
+		for _, raw := range mentionedHandles(body) {
+			handle := nightid.Normalize(raw)
+			if _, ok := seen[handle]; ok {
+				continue
+			}
+			seen[handle] = struct{}{}
+			handles = append(handles, handle)
+			if len(handles) == 20 {
+				return handles, rows.Err()
+			}
+		}
+	}
+	return handles, rows.Err()
 }
 
 // ── 评论（§6.5 评论抽屉：分页列表、楼中楼回复、@提及通知）──────────
@@ -522,15 +644,22 @@ func (h *Handler) toggleCommentLike(w http.ResponseWriter, r *http.Request) {
 }
 
 // mentionPattern 抓取评论正文里的 @handle（§9.1 互动通知的 @）。
-// handle 取值域与注册规则一致：3–32 位字母数字下划线。
-var mentionPattern = regexp.MustCompile(`@[a-zA-Z0-9_]{3,32}`)
+// 数字夜街号允许 1–32 位，兼容手写 @34 与规范 @000034；字母数字下划线沿用同一上限。
+var mentionPattern = regexp.MustCompile(`@[a-zA-Z0-9_]{1,32}`)
 
 // mentionedHandles 从正文提取去重后的 handle（最多 10 个，防刷查询）。
 func mentionedHandles(body string) []string {
 	seen := map[string]struct{}{}
 	handles := []string{}
-	for _, raw := range mentionPattern.FindAllString(body, -1) {
-		handle := raw[1:]
+	for _, location := range mentionPattern.FindAllStringIndex(body, -1) {
+		if location[0] > 0 {
+			previous := body[location[0]-1]
+			if (previous >= 'a' && previous <= 'z') || (previous >= 'A' && previous <= 'Z') ||
+				(previous >= '0' && previous <= '9') || previous == '_' {
+				continue
+			}
+		}
+		handle := body[location[0]+1 : location[1]]
 		if _, ok := seen[handle]; ok {
 			continue
 		}
@@ -651,7 +780,7 @@ func (h *Handler) addComment(w http.ResponseWriter, r *http.Request) {
 				return err
 			}
 		}
-		return h.notifyMentions(r.Context(), tx, id, principal, plain)
+		return h.notifyMentions(r.Context(), tx, id, principal, plain, replyToUser)
 	})
 	if err != nil {
 		h.fail(w, r, err)
@@ -705,7 +834,7 @@ func (h *Handler) notifyCommentReply(ctx context.Context, q interactionQuerier, 
 // notifyMentions 给正文里 @ 到的用户发互动通知；
 // 内容作者与被回复人已由其他通知覆盖，不重复打扰。
 func (h *Handler) notifyMentions(ctx context.Context, q interactionQuerier, contentID int64,
-	actor auth.Principal, body string) error {
+	actor auth.Principal, body string, replyToUser int64) error {
 	handles := mentionedHandles(body)
 	if len(handles) == 0 {
 		return nil
@@ -737,7 +866,7 @@ func (h *Handler) notifyMentions(ctx context.Context, q interactionQuerier, cont
 		return err
 	}
 	for userID := range mentioned {
-		if userID == actor.UserID || userID == contentAuthor {
+		if userID == actor.UserID || userID == contentAuthor || userID == replyToUser {
 			continue
 		}
 		if err := h.dispatch(ctx, q, notifications.Message{

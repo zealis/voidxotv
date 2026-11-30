@@ -14,7 +14,9 @@
 //   - 超出窗口：destroy HLS / revoke Blob / 卸载 src / 移除元素。
 import type HlsType from 'hls.js'
 import type { FeedItem, FeedMedia } from './useFeed'
+import { useApi } from './useApi'
 import { clampVolume, readPlayerAudio, savePlayerAudio } from '~/utils/playerAudio'
+import { createPlayReporter } from '~/utils/playReporter'
 import { shouldRecoverMutedPlayback } from '~/utils/playerSound'
 
 // 预载态只缓冲头部：够秒开即可，避免窗口内 8 条一起下完整视频。
@@ -70,6 +72,10 @@ export interface PlayerOptions {
 }
 
 export function useImmersivePlayer(options: PlayerOptions = {}) {
+  const { api } = useApi()
+  const reportPlay = createPlayReporter(contentID => api('/api/v1/events/play', {
+    method: 'POST', body: { content_id: contentID }, csrf: false,
+  }))
   const pool = new Map<string, Entry>()
   let activeSlug = ''
   let host: HTMLElement | null = null
@@ -261,6 +267,7 @@ export function useImmersivePlayer(options: PlayerOptions = {}) {
       entry.ready = true
       entry.pausedByUser = false
       if (!isActive()) return
+      reportPlay(item.id)
       state.playing = true
       state.ended = false
       playedOnce = true

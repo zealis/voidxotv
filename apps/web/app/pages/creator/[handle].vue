@@ -156,14 +156,6 @@ useHead({
       <div v-if="backgroundUrl" class="hero-shade" aria-hidden="true" />
       <div class="hero-top">
         <NuxtLink to="/" class="back" aria-label="回到首页">←</NuxtLink>
-        <div class="hero-actions">
-          <button
-            v-if="!isSelf" type="button" class="follow" :class="{ on: following }"
-            :disabled="followBusy" @click="toggleFollow"
-          >
-            {{ followBusy ? '处理中…' : following ? '已关注' : '关注' }}
-          </button>
-        </div>
       </div>
 
       <div class="hero-body">
@@ -190,6 +182,14 @@ useHead({
 
           <p class="handle">夜街号：{{ nightId }}</p>
           <p v-if="profile?.bio" class="bio">{{ profile.bio }}</p>
+          <div v-if="!isSelf" class="follow-row">
+            <button
+              type="button" class="follow" :class="{ on: following }"
+              :disabled="followBusy" @click="toggleFollow"
+            >
+              {{ followBusy ? '处理中…' : following ? '已关注' : '关注' }}
+            </button>
+          </div>
           <p v-if="followError" class="follow-err" role="alert">{{ followError }}</p>
         </div>
       </div>
@@ -231,7 +231,7 @@ useHead({
 
 <style scoped>
 /* 与「我」页共用同一套个人主页视觉：渐变 hero + 分区条 + 搜索 + 6 列作品网格。
-   访客视角去掉编辑资料 / 草稿箱 / 批量管理等私密入口，右上换成「关注」。
+   访客视角去掉编辑资料 / 草稿箱 / 批量管理等私密入口，关注按钮放在资料下方。
    样式保留为 scoped 副本，不把 .hero / .card / .grid 这类通用类名提到全局。 */
 .creator {
   min-height: 100dvh;
@@ -314,7 +314,7 @@ useHead({
   border-radius: 50%; border: 1px solid rgba(255, 255, 255, 0.16);
   color: var(--vp-im-text-primary); text-decoration: none;
 }
-.hero-actions { margin-left: auto; display: flex; align-items: center; gap: 8px; }
+.follow-row { display: flex; justify-content: flex-end; margin-top: 4px; }
 .follow {
   padding: 5px 16px; border-radius: 99px; cursor: pointer; font-size: 12px;
   border: 1px solid var(--vp-im-accent);
